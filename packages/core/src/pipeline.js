@@ -19,10 +19,11 @@ import { detectLastTakeEdits } from "./last-take.js";
 import { detectSilences, probeMedia } from "./media.js";
 import { buildSoundIslands, detectNonVerbalSounds, nonVerbalSilenceSettings } from "./nonverbal.js";
 import { buildPlan } from "./plan.js";
+import { renderAudio } from "./render-audio.js";
 import { keepsToSeconds, renderVideo } from "./render-video.js";
 import { addTextCuts, buildSegments, buildSpeechRegions, secondsToFrames, transcriptionSilenceSettings } from "./segments.js";
 import { detectTextEdits } from "./text-edits.js";
-import { createTimelineDocument, timelineExportFor } from "./timeline-export.js";
+import { createTimelineDocument, exportFitsMedia, timelineExportFor } from "./timeline-export.js";
 import { transcribeMedia } from "./transcribe.js";
 
 export { buildPlan };
@@ -223,7 +224,8 @@ export async function analyze(inputPath, settingsInput, {
 }
 
 /**
- * Write a timeline document for an editor, or render the cut video (format "mp4").
+ * Write a timeline document for an editor, render the cut video (format "mp4"),
+ * or render the cut audio (mp3, m4a, wav) through the `audioProcessing` voice chain.
  * @returns { path, format, label, rendered, keptRanges, removedRanges, durationSeconds?, importNote }
  */
 export async function exportPlan(plan, {
@@ -232,16 +234,24 @@ export async function exportPlan(plan, {
   outputPath,
   media,
   projectResolution,
+  audioProcessing,
   signal,
   onProgress = () => {},
   tools = {},
   dependencies = {},
 }) {
-  const io = { writeFile: writeFileToDisk, renderVideo, ...dependencies };
+  const io = { writeFile: writeFileToDisk, renderVideo, renderAudio, ...dependencies };
   const target = timelineExportFor(format);
   if (!plan.keeps.length) throw new Error("The edit plan removes the entire recording.");
+  if (!exportFitsMedia(format, media)) throw new Error(`${target.label} needs a video source. Export this recording as MP3, M4A or WAV.`);
   signal?.throwIfAborted();
   const summary = { path: outputPath, format, label: target.shortLabel, keptRanges: plan.keeps.length, removedRanges: plan.removals.length };
+  if (target.audio) {
+    const result = await io.renderAudio(inputPath, outputPath, {
+      keeps: keepsToSeconds(plan.keeps, media.frameRate), media, format, processing: audioProcessing, signal, ffmpegCommand: tools.ffmpeg, onProgress,
+    });
+    return { ...summary, rendered: true, durationSeconds: result?.durationSeconds ?? null, importNote: null };
+  }
   if (target.renders) {
     const result = await io.renderVideo(inputPath, outputPath, {
       keeps: keepsToSeconds(plan.keeps, media.frameRate), media, projectResolution, signal, ffmpegCommand: tools.ffmpeg, onProgress,

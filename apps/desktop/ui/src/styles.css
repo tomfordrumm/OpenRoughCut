@@ -662,3 +662,99 @@ input[type="range"] { min-height: 14px; }
 /* Two stacked players; only the active one is visible and audible. */
 .viewer video { position: absolute; inset: 0; opacity: 0; }
 .viewer video.active { opacity: 1; }
+
+/* Audio mode ------------------------------------------------------------ */
+.empty-state > .segmented { position: relative; width: 220px; margin-bottom: 26px; }
+.empty-state > .segmented button { min-height: 32px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.record-hero { justify-content: flex-start; gap: 12px; }
+.record-hero .rec-dot { width: 12px; height: 12px; background: #111; }
+.secondary-hero { position: relative; margin-top: 18px; height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 18px; font-size: 12px; }
+.rec-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--signal); flex: 0 0 auto; }
+.take-live .rec-dot { animation: rec-blink 1.1s steps(2, start) infinite; margin-right: 8px; }
+@keyframes rec-blink { to { visibility: hidden; } }
+
+.recorder { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 32px 16px; }
+.recorder-card { width: min(720px, 100%); border: 1px solid #3a403c; background: #111413; box-shadow: 0 28px 100px rgba(0,0,0,.55); display: grid; }
+.recorder-card > .spinner { margin: 60px auto; }
+.recorder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px 22px; border-bottom: 1px solid var(--line); background: linear-gradient(112deg, #181b1a 0 72%, #241811); }
+.recorder-head .eyebrow, .recorder-blocked .eyebrow { margin: 0; color: var(--signal); font-size: 10px; letter-spacing: .14em; }
+.recorder-head h1, .recorder-blocked h1 { margin: 6px 0 0; color: #e5e5dc; font: 600 34px/1 "Avenir Next Condensed", "Helvetica Neue", sans-serif; }
+.recorder-close { width: 34px; height: 34px; border: 1px solid #414642; background: #121514; color: #a7aaa5; font-size: 20px; cursor: pointer; }
+.recorder-close:disabled { opacity: .35; cursor: default; }
+.recorder-device { display: grid; grid-template-columns: 140px 1fr; align-items: center; gap: 14px; padding: 16px 22px; border-bottom: 1px solid var(--line); }
+.recorder-device span { color: #8c918c; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.recorder-device select { min-width: 0; height: 36px; border: 1px solid #343935; background: #171a19; color: #d6d7d0; padding: 0 10px; font-size: 12px; }
+
+.level-meter { --rms: 0%; --peak: 0%; --hold: 0%; display: grid; gap: 8px; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+.level-track { position: relative; height: 14px; background: linear-gradient(90deg, #1b201e 0 66%, #222a26 66% 90%, #2a1c17 90%); border: 1px solid #2c312e; overflow: hidden; }
+.level-track i { position: absolute; top: 0; bottom: 0; left: 0; }
+.level-rms { width: var(--rms); background: #3f8f82; }
+.level-peak { width: var(--peak); background: linear-gradient(90deg, transparent 0 calc(100% - 2px), var(--keep) calc(100% - 2px)); opacity: .9; }
+.level-hold { left: calc(var(--hold) - 2px) !important; width: 2px; background: #e6e6dd; }
+.level-meter[data-zone="hot"] .level-rms { background: var(--danger); }
+.level-meter[data-zone="hot"] .level-hold { background: var(--danger); }
+.level-meter[data-zone="low"] .level-rms, .level-meter[data-zone="quiet"] .level-rms { background: #5d6661; }
+.level-target { position: absolute; top: -1px; bottom: -1px; left: 80%; width: 1px; background: rgba(241,90,41,.6); }
+.level-scale { position: relative; display: flex; justify-content: space-between; color: #5f6561; font-size: 9px; letter-spacing: .06em; }
+.level-scale output { position: absolute; right: 0; top: 16px; color: #c9cac3; font-size: 11px; }
+.level-hint { color: #8c918c; font-size: 11px; min-height: 16px; }
+.level-hint.hot { color: #ff8a73; }
+.level-hint.good { color: var(--keep); }
+
+.recorder-transport { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 22px; padding: 22px; border-bottom: 1px solid var(--line); background: #0d100f; }
+.record-button { width: 76px; height: 76px; border-radius: 50%; border: 2px solid #4a4f4b; background: #161a18; display: grid; place-items: center; cursor: pointer; transition: border-color .15s, transform .15s; }
+.record-button i { width: 30px; height: 30px; border-radius: 50%; background: var(--signal); transition: border-radius .15s, width .15s, height .15s; }
+.record-button:hover:not(:disabled) { border-color: var(--signal); transform: scale(1.03); }
+.record-button.recording { border-color: var(--signal); box-shadow: 0 0 0 6px rgba(241,90,41,.12); }
+.record-button.recording i { width: 24px; height: 24px; border-radius: 3px; }
+.record-button:disabled { opacity: .35; cursor: default; }
+.recorder-clock { display: grid; gap: 6px; min-width: 0; }
+.recorder-clock strong { color: #ecece3; font: 600 44px/1 "Avenir Next Condensed", "Helvetica Neue", sans-serif; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.recorder-clock span { color: #8c918c; font-size: 11px; }
+.recorder-total { display: grid; gap: 4px; justify-items: end; }
+.recorder-total span { color: #676c68; font-size: 9px; letter-spacing: .14em; text-transform: uppercase; }
+.recorder-total strong { color: #c9cac3; font-size: 18px; font-variant-numeric: tabular-nums; }
+
+.take-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; border-bottom: 1px solid var(--line); }
+.take-list li { display: grid; grid-template-columns: 36px 1fr auto auto auto; align-items: center; gap: 12px; min-height: 46px; padding: 0 22px; border-bottom: 1px solid #1d211f; font-size: 12px; }
+.take-list li:last-child { border-bottom: 0; }
+.take-list li.playing { background: #16201d; }
+.take-list li.take-live { background: #1d1511; grid-template-columns: 36px 1fr auto; }
+.take-list .take-empty { display: block; padding: 18px 22px; color: #6d726e; font-size: 12px; line-height: 1.6; }
+.take-index { color: #5f6561; font-size: 10px; letter-spacing: .1em; }
+.take-name { display: flex; align-items: center; color: #d4d5ce; }
+.take-list output { color: #a4a8a3; font-variant-numeric: tabular-nums; }
+.take-list button { min-width: 34px; height: 28px; border: 1px solid #343935; background: #151816; color: #b9bcb6; font-size: 10px; letter-spacing: .06em; cursor: pointer; }
+.take-list button:hover:not(:disabled) { border-color: #5b615d; color: #e5e6df; }
+.take-list button.take-delete:hover:not(:disabled) { border-color: var(--danger); color: #ff8a73; }
+.take-list button:disabled { opacity: .35; cursor: default; }
+
+.recorder-error { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 14px 22px 0; padding: 10px 12px; border: 1px solid #5a2a22; background: #1d1210; color: #ffad99; font-size: 12px; line-height: 1.5; }
+.recorder-error button { flex: 0 0 auto; border: 1px solid #5a2a22; background: transparent; color: #ffad99; font-size: 10px; padding: 5px 8px; cursor: pointer; }
+.recorder-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 22px; background: #0c0f0e; }
+.recorder-footer small { color: #6d726e; font-size: 11px; line-height: 1.45; }
+.recorder-footer button, .recorder-actions button { flex: 0 0 auto; min-height: 42px; padding: 0 16px; border: 1px solid #454a46; background: #171a19; color: #d2d4cd; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.recorder-footer button.primary, .recorder-actions button.primary { border-color: var(--signal); background: var(--signal); color: #111; font-weight: 700; }
+.recorder-footer button:disabled { opacity: .35; cursor: default; }
+.recorder-blocked { padding: 26px 22px; gap: 14px; }
+.recorder-blocked > p:not(.eyebrow) { margin: 0; color: #919691; font-size: 13px; line-height: 1.6; }
+.recorder-actions { display: flex; gap: 10px; justify-content: flex-end; }
+
+.audio-viewer .viewer-grid { display: none; }
+.audio-viewer .viewer video { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.audio-stage { position: relative; display: grid; justify-items: center; gap: 12px; padding: 20px; text-align: center; }
+.audio-stage strong { max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d8d8d0; font-size: 13px; }
+.audio-stage small { color: #6d726e; font-size: 11px; }
+.audio-glyph { display: flex; align-items: center; gap: 6px; height: 64px; }
+.audio-glyph i { width: 8px; height: 18px; background: var(--signal); }
+.audio-glyph i:nth-child(2) { height: 40px; }
+.audio-glyph i:nth-child(3) { height: 60px; }
+.audio-glyph i:nth-child(4) { height: 34px; }
+.audio-glyph i:nth-child(5) { height: 22px; }
+.audio-glyph.playing i { animation: audio-bar .9s ease-in-out infinite alternate; }
+.audio-glyph.playing i:nth-child(2) { animation-delay: -.2s; }
+.audio-glyph.playing i:nth-child(3) { animation-delay: -.45s; }
+.audio-glyph.playing i:nth-child(4) { animation-delay: -.1s; }
+.audio-glyph.playing i:nth-child(5) { animation-delay: -.6s; }
+@keyframes audio-bar { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .audio-glyph.playing i, .take-live .rec-dot { animation: none; } }

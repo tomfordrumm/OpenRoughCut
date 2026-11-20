@@ -57,6 +57,9 @@
     "mac": {
       "category": "public.app-category.video",
       "hardenedRuntime": true,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "OpenRoughCut records your voice for audio projects. Recordings stay on this Mac."
+      },
       "icon": "build/icon.png",
       "target": [
         "dmg",

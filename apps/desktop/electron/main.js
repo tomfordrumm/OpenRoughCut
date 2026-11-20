@@ -1,5 +1,5 @@
 import { assertTrustedSender } from "../src/ipc-policy.js";
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell, systemPreferences } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -10,14 +10,16 @@ import { createMediaResponse } from "../src/media-stream.js";
 import { previewKeyframeOptions } from "../src/playback.js";
 import { reconcileProxyMetadata } from "../src/proxy-metadata.js";
 import { inspectRuntimeDependencies, installMissingDependencies } from "../src/runtime-dependencies.js";
+import { createRecorderStore } from "../src/recording.js";
 import { computeWaveform } from "../src/waveform.js";
 import { LAST_TAKE_DUPLICATE_MODE, savedDuplicateMode } from "#core/duplicate-modes.js";
-import { probeMedia } from "#core/media.js";
+import { isAudioOnly, probeMedia } from "#core/media.js";
+import { normalizeAudioProcessing } from "#core/render-audio.js";
 import { run } from "#core/process.js";
 import { PROJECT_RESOLUTIONS as PROJECT_RESOLUTION_OPTIONS, resolveProjectResolution } from "#core/resolution.js";
 import { secondsToFrames } from "#core/segments.js";
 import { analysisIsCurrent, SESSION_VERSION } from "#core/session.js";
-import { timelineExportFor } from "#core/timeline-export.js";
+import { exportFitsMedia, timelineExportFor } from "#core/timeline-export.js";
 import { DEFAULT_TRANSCRIPTION_MODEL_ID } from "#core/transcription-models.js";
 import { savedWordTiming, wordTimingBounds } from "#core/word-timing.js";
 
@@ -30,7 +32,10 @@ const PROXY_ID = /^[a-f0-9]{24}$/;
 const PARTIAL_PROXY = /\.partial\.mp4$/;
 const PARTIAL_PROXY_MAX_AGE = 24 * 60 * 60 * 1_000;
 const VIDEO_PROBE_TIMEOUT_MS = 60_000;
+const VIDEO_EXTENSIONS = ["mov", "mp4", "m4v", "mkv", "webm"];
+const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "webm"];
 let activeOperation = null;
+let recorder = null;
 let runtimeStatus = null;
 let selectedTranscriptionModelId = DEFAULT_TRANSCRIPTION_MODEL_ID;
 let recoveryWrite = Promise.resolve();
@@ -190,7 +195,7 @@ function proxyCacheDirectory() {
 }
 
 function proxyMetadata(source, signature) {
-  const dimensions = proxyDimensions(source.media.width, source.media.height);
+  const dimensions = isAudioOnly(source.media) ? { width: null, height: null } : proxyDimensions(source.media.width, source.media.height);
   return {
     version: 3,
     id: signature,
@@ -460,7 +465,11 @@ async function preparePreview(source, sender, { signal, ffmpegCommand = "ffmpeg"
   ];
   sendProgress(sender, "preview", "running", "Building Chromium playback proxy…", 0);
   try {
-    try {
+    if (isAudioOnly(source.media)) {
+      // An audio recording plays from an AAC copy: any source codec, accurate seeks.
+      await run(ffmpegCommand, ["-y", "-hide_banner", "-loglevel", "error", "-i", source.sourcePath, "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-progress", "pipe:2", "-nostats", temporaryPath], { onStderrLine: progressLine, signal });
+      if ((await stat(temporaryPath)).size < 200) throw new Error("FFmpeg did not produce a valid audio preview.");
+    } else try {
       if (process.platform !== "darwin") throw new Error("Hardware encoding is not available on this platform.");
       await run(ffmpegCommand, [...common, "-c:v", "h264_videotoolbox", "-b:v", "2500k", "-pix_fmt", "yuv420p", temporaryPath], { onStderrLine: progressLine, signal });
       if ((await stat(temporaryPath)).size < 1_000) throw new Error("The hardware encoder did not produce a valid proxy.");
@@ -494,6 +503,7 @@ function sessionDocument(session, source, sessionPath = null) {
   const settings = assertSettings(session.settings);
   const projectResolution = assertProjectResolution(session.projectResolution);
   const exportFormat = assertExportFormat(session.exportFormat);
+  const audioProcessing = normalizeAudioProcessing(session.audioProcessing);
   const includeTranscript = session.includeTranscript === true;
   const removeNonVerbal = session.removeNonVerbal === true;
   const { textConfidence, transcriptionModelId, duplicateMode } = assertAnalysisOptions(session);
@@ -510,6 +520,7 @@ function sessionDocument(session, source, sessionPath = null) {
     settings,
     projectResolution,
     exportFormat,
+    audioProcessing,
     includeTranscript,
     removeNonVerbal,
     textConfidence,
@@ -539,7 +550,9 @@ async function loadSessionFile(filePath, { recovery = false } = {}) {
   const media = await probeMedia(session.sourcePath, { ffprobeCommand: runtime.ffprobe.command });
   const settings = assertSettings(session.settings);
   const projectResolution = assertProjectResolution(session.projectResolution);
-  const exportFormat = assertExportFormat(session.exportFormat);
+  const savedFormat = assertExportFormat(session.exportFormat);
+  const exportFormat = exportFitsMedia(savedFormat, media) ? savedFormat : "mp3";
+  const audioProcessing = normalizeAudioProcessing(session.audioProcessing);
   const analysis = sanitizedAnalysis(session.analysis, media);
   const manualOverrides = sanitizedManualOverrides(session.manualOverrides ?? [], media.duration);
   const includeTranscript = session.version === 1 ? Boolean(analysis.transcript) : session.includeTranscript === true;
@@ -558,6 +571,7 @@ async function loadSessionFile(filePath, { recovery = false } = {}) {
     settings,
     projectResolution,
     exportFormat,
+    audioProcessing,
     includeTranscript,
     removeNonVerbal,
     textConfidence,
@@ -622,13 +636,14 @@ function registerIpc() {
     return { path: appLogger.filePath };
   });
 
-  handle("video:choose", async () => {
+  handle("video:choose", async (_event, request) => {
     let sourcePath = null;
+    const audio = request?.kind === "audio";
     try {
       const selected = await dialog.showOpenDialog({
-        title: "Choose video for new project",
+        title: audio ? "Choose audio for new project" : "Choose video for new project",
         properties: ["openFile"],
-        filters: [{ name: "Video", extensions: ["mov", "mp4", "m4v", "mkv", "webm"] }],
+        filters: [audio ? { name: "Audio", extensions: AUDIO_EXTENSIONS } : { name: "Video", extensions: VIDEO_EXTENSIONS }],
       });
       if (selected.canceled || !selected.filePaths[0]) {
         appLogger.info("video.open.cancelled");
@@ -647,7 +662,9 @@ function registerIpc() {
         videoCodec: media.videoCodec,
         audioCodec: media.audioCodec,
         frameRate: media.frameRate,
+        hasVideo: media.hasVideo,
       });
+      if (!audio && isAudioOnly(media)) throw new Error("This file has no video. Switch to Audio mode to open it.");
       return resultForSource(sourcePath, media);
     } catch (error) {
       appLogger.error("video.open.failed", error, { sourcePath });
@@ -752,14 +769,16 @@ function registerIpc() {
     const parsed = path.parse(source.sourcePath);
     const exportFormat = assertExportFormat(request.exportFormat);
     const target = timelineExportFor(exportFormat);
+    if (!exportFitsMedia(exportFormat, source.media)) throw new Error(`${target.label} needs a video source. Export this recording as MP3, M4A or WAV.`);
+    const audioProcessing = normalizeAudioProcessing(request.audioProcessing);
     const settings = assertSettings(request.settings);
     const options = assertAnalysisOptions(request);
     if (!analysisIsCurrent(request.analysisSignature, { settings, ...options })) throw new Error("Analysis settings changed. Re-analyse the source before exporting.");
     if (!Array.isArray(request.automaticRemovals)) throw new Error("Analyse the source before exporting.");
     const runtime = target.renders ? await currentRuntimeStatus() : null;
-    if (target.renders && !runtime.ffmpeg.ready) throw new Error("FFmpeg is not available. Complete setup before rendering video.");
+    if (target.renders && !runtime.ffmpeg.ready) throw new Error("FFmpeg is not available. Complete setup before rendering.");
     const selected = await dialog.showSaveDialog({
-      title: target.renders ? "Export rendered video" : `Export ${target.label} timeline`,
+      title: target.audio ? "Export audio" : target.renders ? "Export rendered video" : `Export ${target.label} timeline`,
       defaultPath: path.join(parsed.dir, `${parsed.name}.roughcut.${target.extension}`),
       filters: [{ name: target.filterName, extensions: [target.extension] }],
     });
@@ -771,8 +790,8 @@ function registerIpc() {
       const automaticRemovals = assertRanges(request.automaticRemovals);
       const manualOverrides = assertRanges(request.manualOverrides ?? [], { actions: true });
       const analysis = { ...sanitizedAnalysis({ ...request.analysis, automaticRemovals }, media), automaticRemovals };
-      const projectResolution = resolveProjectResolution(media, assertProjectResolution(request.projectResolution));
-      if (target.renders) sendProgress(event.sender, "export", "running", "Rendering video · 0%", 0, { stage: "render" });
+      const projectResolution = isAudioOnly(media) ? { width: 0, height: 0, choice: "source" } : resolveProjectResolution(media, assertProjectResolution(request.projectResolution));
+      if (target.renders) sendProgress(event.sender, "export", "running", "Rendering · 0%", 0, { stage: "render" });
       const { plan, result } = await exportSource({
         sourcePath: source.sourcePath,
         media,
@@ -781,10 +800,11 @@ function registerIpc() {
         keepPause: settings.keepPause,
         exportFormat,
         projectResolution,
+        audioProcessing,
         outputPath: selected.filePath,
         runtime,
         signal,
-        onProgress: ({ percent }) => sendProgress(event.sender, "export", "running", `Rendering video · ${percent}%`, percent, { stage: "render" }),
+        onProgress: ({ percent }) => sendProgress(event.sender, "export", "running", `Rendering · ${percent}%`, percent, { stage: "render" }),
       });
       if (target.renders) {
         sendProgress(event.sender, "export", "done", `Rendered ${path.basename(selected.filePath)}`, 100, { stage: "render" });
@@ -798,6 +818,54 @@ function registerIpc() {
       }
     });
   });
+
+  // Microphone recording. Takes live in the user's Music folder so they
+  // survive a crash and can be found outside the app.
+  handle("recording:permission", async () => {
+    if (process.platform !== "darwin") return { granted: true, status: "granted" };
+    const status = systemPreferences.getMediaAccessStatus("microphone");
+    if (status === "granted") return { granted: true, status };
+    if (status === "denied" || status === "restricted") return { granted: false, status };
+    const granted = await systemPreferences.askForMediaAccess("microphone");
+    return { granted, status: granted ? "granted" : "denied" };
+  });
+
+  handle("recording:open-settings", async () => {
+    if (process.platform === "darwin") await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+    else if (process.platform === "win32") await shell.openExternal("ms-settings:privacy-microphone");
+    return { opened: true };
+  });
+
+  handle("recording:start", async () => {
+    const result = await recorder.start();
+    appLogger.info("recording.started", { directory: result.directory });
+    return result;
+  });
+
+  handle("recording:start-take", async (_event, request) => recorder.startTake({ recordingId: request?.recordingId, mimeType: request?.mimeType }));
+
+  handle("recording:append", async (_event, request) => recorder.append({ takeId: request?.takeId, chunk: request?.chunk }));
+
+  handle("recording:stop-take", async (_event, request) => {
+    const result = await recorder.stopTake({ takeId: request?.takeId });
+    return { takeId: result.takeId, bytes: result.bytes, url: registerMediaPath(result.filePath) };
+  });
+
+  handle("recording:discard-take", async (_event, request) => recorder.discardTake({ takeId: request?.takeId }));
+
+  handle("recording:close", async (_event, request) => recorder.close({ recordingId: request?.recordingId }));
+
+  handle("recording:finish", async (event, request) => runOperation(event, "recording", async (signal) => {
+    const runtime = await currentRuntimeStatus();
+    if (!runtime.ffmpeg.ready || !runtime.ffprobe.ready) throw new Error("FFmpeg is not available. Complete setup before recording.");
+    sendProgress(event.sender, "recording", "running", "Joining takes…", null);
+    const { outputPath, takes } = await recorder.finish({ recordingId: request?.recordingId, takeIds: request?.takeIds }, { ffmpegCommand: runtime.ffmpeg.command, signal });
+    const media = await probeSelectedVideo(outputPath, runtime.ffprobe.command);
+    appLogger.info("recording.finished", { outputPath, takes, duration: media.duration });
+    recorder.close({ recordingId: request.recordingId });
+    sendProgress(event.sender, "recording", "done", "Recording ready", 100);
+    return resultForSource(outputPath, media);
+  }));
 }
 
 async function createWindow() {
@@ -815,6 +883,9 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Edited preview skips cuts on a timer; keep it on time while the
+      // window is behind others and someone is only listening.
+      backgroundThrottling: false,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -840,6 +911,7 @@ async function createWindow() {
 app.whenReady().then(async () => {
   appLogger = createAppLogger({ directory: path.join(app.getPath("userData"), "logs") });
   appLogger.info("app.started", { version: app.getVersion(), platform: process.platform, arch: process.arch, packaged: app.isPackaged });
+  recorder = createRecorderStore({ rootDirectory: path.join(app.getPath("music"), "OpenRoughCut") });
   protocol.handle("roughcut-media", (request) => {
     const token = new URL(request.url).pathname.slice(1);
     const sourcePath = mediaTokens.get(token);

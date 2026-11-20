@@ -7,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as core from "@openroughcut/core";
 import { assertReviewPacket, assertSameSource, buildReviewPacket, sourceFingerprint } from "@openroughcut/core/agent-review.js";
 import { assertDuplicateMode, DEFAULT_DUPLICATE_MODE } from "@openroughcut/core/duplicate-modes.js";
-import { probeMedia } from "@openroughcut/core/media.js";
+import { isAudioOnly, probeMedia } from "@openroughcut/core/media.js";
+import { VOICE_PRESETS } from "@openroughcut/core/render-audio.js";
 import { timelineExportFor } from "@openroughcut/core/timeline-export.js";
 import { chooseProjectResolution } from "./resolution-prompt.js";
 
@@ -19,7 +20,7 @@ export const DEFAULT_VAD_MODEL = path.join(MODELS_DIRECTORY, "ggml-silero-v6.2.0
 export const HELP = `openroughcut — create a silence-cut editable timeline
 
 Usage:
-  openroughcut <video-file> [options]
+  openroughcut <recording> [options]
 
 Agent review (for an LLM agent driving the CLI):
   openroughcut <video-file> --review <review.json>     cut, then write a review packet
@@ -29,8 +30,12 @@ Agent review (for an LLM agent driving the CLI):
 
 Options:
   -o, --output <path>          Timeline output path
-  --format <editor>            final-cut, premiere, resolve, or mp4 to render the
-                              cut video itself (default: final-cut)
+  --format <editor>            final-cut, premiere, resolve, mp4 to render the cut
+                              video itself, or mp3, m4a, wav to render the cut audio
+                              (default: final-cut; mp3 for an audio-only recording)
+  --voice <preset>            Voice processing for audio exports: off, light,
+                              podcast or radio (default: podcast)
+  --denoise                   Reduce steady background noise in audio exports
   --threshold <dB>            Silence threshold (default: -35)
   --minimum-silence <seconds> Minimum silence to shorten (default: 0.7)
   --keep-pause <seconds>      Pause retained inside each cut (default: 0.18)
@@ -102,8 +107,14 @@ export function parseArgs(argv) {
     else if (argument === "--keep-pause") options.keepPause = readNumber(argv[++index], "--keep-pause");
     else if (argument === "--format") {
       options.format = argv[++index];
-      if (!options.format) throw new Error(`${argument} requires final-cut, premiere, resolve, or mp4.`);
+      if (!options.format) throw new Error(`${argument} requires final-cut, premiere, resolve, mp4, mp3, m4a, or wav.`);
+      options.formatExplicit = true;
     }
+    else if (argument === "--voice") {
+      options.voice = argv[++index];
+      if (!Object.hasOwn(VOICE_PRESETS, options.voice ?? "")) throw new Error(`${argument} requires off, light, podcast, or radio.`);
+    }
+    else if (argument === "--denoise") options.denoise = true;
     else if (argument === "--project-resolution") {
       options.projectResolution = argv[++index];
       if (!options.projectResolution) throw new Error(`${argument} requires a value.`);
@@ -187,10 +198,6 @@ export async function runCli(argv, { signal, log = console.log, dependencies = {
   const inputPath = path.resolve(options.input);
   await io.access(inputPath);
   const parsed = path.parse(inputPath);
-  const exportTarget = timelineExportFor(options.format);
-  const outputPath = path.resolve(options.output ?? path.join(parsed.dir, `${parsed.name}.roughcut.${exportTarget.extension}`));
-  const outputParsed = path.parse(outputPath);
-  const reportPath = path.join(outputParsed.dir, `${outputParsed.name.replace(/\.roughcut$/i, "")}.roughcut.json`);
   const reviewPath = options.review ? path.resolve(options.review) : null;
 
   const agent = options.decisions ? await readDecisions(path.resolve(options.decisions)) : null;
@@ -199,11 +206,20 @@ export async function runCli(argv, { signal, log = console.log, dependencies = {
 
   log(`Reading ${parsed.base}…`);
   const media = await io.probeMedia(inputPath, { signal });
+  const audioOnly = isAudioOnly(media);
+  if (audioOnly && !options.formatExplicit) options.format = "mp3";
+  const exportTarget = timelineExportFor(options.format);
+  if (audioOnly && !exportTarget.audio) throw new Error(`${parsed.base} has no video. Use --format mp3, m4a or wav.`);
+  const outputPath = path.resolve(options.output ?? path.join(parsed.dir, `${parsed.name}.roughcut.${exportTarget.extension}`));
+  const outputParsed = path.parse(outputPath);
+  const reportPath = path.join(outputParsed.dir, `${outputParsed.name.replace(/\.roughcut$/i, "")}.roughcut.json`);
   // Only an agent review needs to know which recording this is.
   const fingerprint = agent || reviewPath ? await io.fingerprintSource(inputPath) : null;
   if (agent) assertSameSource(agent.packet, fingerprint, media.duration, `The review packet ${agent.reviewPath}`);
-  const projectResolution = await io.chooseProjectResolution(media, options.projectResolution, { signal });
-  log(`Project resolution: ${projectResolution.width}x${projectResolution.height}`);
+  const projectResolution = audioOnly
+    ? { width: 0, height: 0, choice: "source" }
+    : await io.chooseProjectResolution(media, options.projectResolution, { signal });
+  if (!audioOnly) log(`Project resolution: ${projectResolution.width}x${projectResolution.height}`);
 
   const models = { whisper: options.whisperModel ?? DEFAULT_WHISPER_MODEL, vad: options.whisperVadModel ?? DEFAULT_VAD_MODEL };
   const settings = {
@@ -231,6 +247,7 @@ export async function runCli(argv, { signal, log = console.log, dependencies = {
   let reported = -1;
   await pipeline.exportPlan(plan, {
     format: options.format, inputPath, outputPath, media, projectResolution, signal, dependencies,
+    audioProcessing: { preset: options.voice ?? "podcast", denoise: options.denoise === true },
     onProgress: ({ percent }) => { if (percent >= reported + 10 || percent === 100) { reported = percent; log(`Rendering · ${percent}%`); } },
   });
 

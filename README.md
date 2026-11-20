@@ -26,6 +26,9 @@ Adobe Premiere Pro, or DaVinci Resolve. Analysis runs on your computer.
 - **Play the rough cut.** Edited preview skips removed ranges. Save a
   `.roughcut` project to continue editing later.
 - **Export.** Send an editable timeline to your editor, or render an H.264 MP4.
+- **Record a podcast.** In **Audio** mode, record a solo episode take by take.
+  OpenRoughCut joins the takes, cuts the pauses, evens out your voice and
+  exports MP3, M4A or WAV.
 
 | Destination | Format |
 | --- | --- |

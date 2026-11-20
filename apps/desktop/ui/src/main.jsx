@@ -6,6 +6,7 @@ import { DEFAULT_TRANSCRIPTION_MODEL_ID, normalizeTranscriptionModelId } from "@
 import { DEFAULT_DUPLICATE_MODE } from "@openroughcut/core/duplicate-modes.js";
 import { resolveProjectResolution } from "@openroughcut/core/project-resolution.js";
 import { buildPlan } from "@openroughcut/core/plan.js";
+import Recorder from "./recorder.jsx";
 import TranscriptReview from "./transcript-review.jsx";
 import { Overview, WaveformCanvas } from "./waveform-view.jsx";
 import { localePreference, setLocalePreference, t } from "./i18n.js";
@@ -38,7 +39,16 @@ const EXPORT_FORMATS = [
   { value: "resolve", label: "DaVinci Resolve", button: "OTIO", hintKey: "exportHintResolve" },
   { value: "mp4", labelKey: "exportVideo", button: "MP4", hintKey: "exportHintVideo", renders: true },
 ];
+const AUDIO_EXPORT_FORMATS = [
+  { value: "mp3", label: "MP3", button: "MP3", hintKey: "exportHintMp3" },
+  { value: "m4a", label: "M4A · AAC", button: "M4A", hintKey: "exportHintM4a" },
+  { value: "wav", label: "WAV", button: "WAV", hintKey: "exportHintWav" },
+];
+const VOICE_PRESET_KEYS = ["off", "light", "podcast", "radio"];
+const DEFAULT_AUDIO_PROCESSING = { preset: "podcast", denoise: false };
 const TIMELINE_VIEW_KEY = "openroughcut.timelineView";
+const WORK_MODE_KEY = "openroughcut.workMode";
+const isAudioMedia = (media) => media?.hasVideo === false;
 
 function timecode(value = 0, frameRate = { numerator: 30, denominator: 1 }) {
   const total = Math.max(0, value);
@@ -97,6 +107,37 @@ function MenuBackdrop({ onClose }) {
   return <div className="menu-backdrop" onPointerDown={onClose} aria-hidden="true" />;
 }
 
+function AudioExportMenu({ value, disabled, onChange, processing, onProcessing }) {
+  const [open, setOpen] = useDropdown();
+  const current = AUDIO_EXPORT_FORMATS.find((item) => item.value === value) ?? AUDIO_EXPORT_FORMATS[0];
+  const presetLabel = t("voicePresets")[processing.preset];
+  return <div className="export-menu">
+    {open && <MenuBackdrop onClose={() => setOpen(false)} />}
+    <button className="export-trigger" onClick={() => setOpen(!open)} disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label={t("exportLabel")}>
+      <span>{current.label} · {presetLabel}</span><span className="caret" aria-hidden="true">▾</span>
+    </button>
+    {open && <div className="menu-popover align-right" role="menu">
+      <div className="menu-heading">{t("exportTo")}</div>
+      {AUDIO_EXPORT_FORMATS.map((item) => <button key={item.value} role="menuitemradio" aria-checked={item.value === value} className={item.value === value ? "checked" : ""} onClick={() => { setOpen(false); onChange(item.value); }}>
+        <Icon>{item.value === value ? "✓" : ""}</Icon>
+        <span className="menu-item-text"><span>{item.label}</span><small>{t(item.hintKey)}</small></span>
+        <kbd>{item.button}</kbd>
+      </button>)}
+      <hr/>
+      <div className="menu-heading">{t("voiceProcessing")}</div>
+      {VOICE_PRESET_KEYS.map((key) => <button key={key} role="menuitemradio" aria-checked={processing.preset === key} className={processing.preset === key ? "checked" : ""} onClick={() => onProcessing({ ...processing, preset: key })}>
+        <Icon>{processing.preset === key ? "✓" : ""}</Icon>
+        <span className="menu-item-text"><span>{t("voicePresets")[key]}</span><small>{t("voicePresetHints")[key]}</small></span>
+      </button>)}
+      <hr/>
+      <button role="menuitemcheckbox" aria-checked={processing.denoise} className={processing.denoise ? "checked" : ""} disabled={processing.preset === "off"} onClick={() => onProcessing({ ...processing, denoise: !processing.denoise })}>
+        <Icon>{processing.denoise && processing.preset !== "off" ? "✓" : ""}</Icon>
+        <span className="menu-item-text"><span>{t("denoise")}</span><small>{t("denoiseHint")}</small></span>
+      </button>
+    </div>}
+  </div>;
+}
+
 function ExportMenu({ value, disabled, onChange, media, resolution, onResolution }) {
   const [open, setOpen] = useDropdown();
   const current = EXPORT_FORMATS.find((item) => item.value === value) ?? EXPORT_FORMATS[0];
@@ -128,7 +169,7 @@ function ExportMenu({ value, disabled, onChange, media, resolution, onResolution
   </div>;
 }
 
-function ProjectMenu({ source, autosaveState, runtime, saving, setupBusy, operationBusy, onNew, onOpen, onSave, onClose, onSetup, onLogs, onStorage, onLocale }) {
+function ProjectMenu({ source, autosaveState, runtime, saving, setupBusy, operationBusy, onNew, onRecord, onOpen, onSave, onClose, onSetup, onLogs, onStorage, onLocale }) {
   const [open, setOpen] = useDropdown();
   const pick = (action) => () => { setOpen(false); action(); };
   const preference = localePreference();
@@ -148,6 +189,7 @@ function ProjectMenu({ source, autosaveState, runtime, saving, setupBusy, operat
     </button>
     {open && <div className="menu-popover" role="menu">
       {item(t("newProject"), onNew, { shortcut: "⌘N", disabled: operationBusy, icon: "＋" })}
+      {item(t("newRecording"), onRecord, { disabled: operationBusy, icon: "●" })}
       {item(`${t("openProject")}…`, onOpen, { shortcut: "⌘O", disabled: operationBusy, icon: "↥" })}
       {item(saving ? t("saving") : t("saveProject"), onSave, { shortcut: "⌘S", disabled: !source || operationBusy, icon: "⤓" })}
       {item(t("closeProject"), onClose, { disabled: !source || operationBusy, icon: "×" })}
@@ -270,7 +312,7 @@ function editedClips(keeps) {
     .map((clip, i, all) => ({ ...clip, gapBefore: i ? clip.start - all[i - 1].end : clip.start }));
 }
 
-function Timeline({ media, waveform, keeps, collapsed, decisions, textCandidates, manualOverrides, selection, onSelect, onCreateRemove, onSeek, currentTime, zoom }) {
+function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions, textCandidates, manualOverrides, selection, onSelect, onCreateRemove, onSeek, currentTime, zoom }) {
   const dragRef = useRef(null);
   const scrollRef = useRef(null);
   const scrollFrameRef = useRef(null);
@@ -376,7 +418,7 @@ function Timeline({ media, waveform, keeps, collapsed, decisions, textCandidates
           <WaveformCanvas waveform={waveform} keeps={[clip]} start={clip.start} end={clip.end} />
         </div>)}
       </div> : <>
-        <div className="track track-video"><span className="track-label">{t("trackVideo")}</span>
+        <div className="track track-video"><span className="track-label">{audio ? t("trackAudio") : t("trackVideo")}</span>
           {visible(keeps).map((keep) => <i key={`clip-${keep.start}`} className="clip" style={{ left: `${keep.start / span * 100}%`, width: `${(keep.end - keep.start) / span * 100}%` }} />)}
           <WaveformCanvas waveform={waveform} keeps={keeps} start={viewport.start} end={viewport.end} className="track-waveform" style={windowStyle} />
         </div>
@@ -431,6 +473,11 @@ function App() {
   const [selection, setSelection] = useState(null);
   const [projectResolution, setProjectResolution] = useState("source");
   const [exportFormat, setExportFormat] = useState("final-cut");
+  const [audioProcessing, setAudioProcessing] = useState(DEFAULT_AUDIO_PROCESSING);
+  const [workMode, setWorkMode] = useState(() => { try { return window.localStorage.getItem(WORK_MODE_KEY) === "audio" ? "audio" : "video"; } catch { return "video"; } });
+  const chooseWorkMode = (mode) => { setWorkMode(mode); try { window.localStorage.setItem(WORK_MODE_KEY, mode); } catch {} };
+  const [recorderOpen, setRecorderOpen] = useState(false);
+  const [autoAnalyzeId, setAutoAnalyzeId] = useState(null);
   const [includeTranscript, setIncludeTranscript] = useState(true);
   const [removeNonVerbal, setRemoveNonVerbal] = useState(true);
   const [textConfidence, setTextConfidence] = useState(0.9);
@@ -464,6 +511,7 @@ function App() {
   const [timelineView, setTimelineView] = useState(() => { try { return window.localStorage.getItem(TIMELINE_VIEW_KEY) === "edited" ? "edited" : "source"; } catch { return "source"; } });
   const chooseTimelineView = (view) => { setTimelineView(view); try { window.localStorage.setItem(TIMELINE_VIEW_KEY, view); } catch {} };
   const media = source?.media;
+  const audioProject = isAudioMedia(media);
   const operationBusy = busy || proxyBusy || setupBusy || saving || closingProject || openingVideo;
   const transcriptionReady = Boolean(runtime?.transcriptionReady);
   // Speech options only take effect once the speech model is installed.
@@ -526,8 +574,17 @@ function App() {
 
   useEffect(() => {
     const players = playerEls.current;
-    if (!media || !players[0] || !players[1] || typeof players[0].requestVideoFrameCallback !== "function") return undefined;
+    // Audio has no frames to follow, so a short timer polls the clock instead
+    // (a timer, unlike an animation frame, keeps running while the window is
+    // in the background and someone is just listening).
+    const audioOnly = isAudioMedia(media);
+    if (!media || !players[0] || !players[1] || (!audioOnly && typeof players[0].requestVideoFrameCallback !== "function")) return undefined;
     const frame = media.frameRate.denominator / media.frameRate.numerator;
+    const lead = audioOnly ? 0.08 : frame * 3;
+    const schedule = (index, callback) => audioOnly
+      ? setTimeout(() => callback(performance.now(), { mediaTime: players[index].currentTime }), 15)
+      : players[index].requestVideoFrameCallback(callback);
+    const unschedule = (index, handle) => audioOnly ? clearTimeout(handle) : players[index].cancelVideoFrameCallback(handle);
     const jumps = playbackJumps(finalPlan.removals, media.frameRate, media.duration);
     const handles = [null, null];
     let switchTimer = null;
@@ -572,17 +629,17 @@ function App() {
         if (jump && time >= jump.start) {
           // Already inside a cut: playback started there, or the switch was late.
           if (!switchTimer) seekPast(player, jump);
-        } else if (jump && jump.start - time <= frame * 3) {
+        } else if (jump && jump.start - time <= lead) {
           // Switch exactly when the kept part ends, not on the next frame.
           if (!switchTimer) switchTimer = setTimeout(() => switchAt(index, jump), Math.max(0, (jump.start - player.currentTime) * 1000 / (player.playbackRate || 1)));
         } else if (jump) prepare(players[1 - index], jump);
       }
-      handles[index] = player.requestVideoFrameCallback(follow(index));
+      handles[index] = schedule(index, follow(index));
     };
-    handles[0] = players[0].requestVideoFrameCallback(follow(0));
-    handles[1] = players[1].requestVideoFrameCallback(follow(1));
+    handles[0] = schedule(0, follow(0));
+    handles[1] = schedule(1, follow(1));
     return () => {
-      players.forEach((player, index) => { if (handles[index] != null) player.cancelVideoFrameCallback(handles[index]); player.dataset.target = ""; });
+      players.forEach((player, index) => { if (handles[index] != null) unschedule(index, handles[index]); player.dataset.target = ""; });
       if (switchTimer) clearTimeout(switchTimer);
     };
   }, [media, preview, finalPlan.removals, source?.previewUrl]);
@@ -634,8 +691,11 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo, togglePlayback, clearSelectedOverride, selectedManual, textMode]);
 
-  const applyDefaults = () => {
-    setSettings(DEFAULT_SETTINGS); setProjectResolution("source"); setExportFormat("final-cut"); setIncludeTranscript(true); setRemoveNonVerbal(true); setTextConfidence(0.9); setDuplicateMode(DEFAULT_DUPLICATE_MODE);
+  // An audio project starts with the quick path: pauses only, an MP3 with the
+  // podcast voice chain. Speech analysis stays one switch away.
+  const applyDefaults = (audio = false) => {
+    setSettings(DEFAULT_SETTINGS); setProjectResolution("source"); setExportFormat(audio ? "mp3" : "final-cut"); setIncludeTranscript(!audio); setRemoveNonVerbal(!audio); setTextConfidence(0.9); setDuplicateMode(DEFAULT_DUPLICATE_MODE);
+    setAudioProcessing(DEFAULT_AUDIO_PROCESSING);
   };
   const installSource = useCallback((next, loaded = null) => {
     videoRef.current?.pause();
@@ -645,7 +705,9 @@ function App() {
     if (loaded) {
       setSettings(loaded.settings); setProjectResolution(loaded.projectResolution ?? "source"); setExportFormat(loaded.exportFormat ?? "final-cut");
       setIncludeTranscript(loaded.includeTranscript === true); setRemoveNonVerbal(loaded.removeNonVerbal === true); setTextConfidence(loaded.textConfidence ?? 0.9); setDuplicateMode(loaded.duplicateMode ?? "rules");
-    } else applyDefaults();
+      setAudioProcessing(loaded.audioProcessing ?? DEFAULT_AUDIO_PROCESSING);
+    } else applyDefaults(isAudioMedia(next.media));
+    if (isAudioMedia(next.media)) { setWorkMode("audio"); setEditorMode("timeline"); }
     buildPreview(next);
   }, [buildPreview]);
 
@@ -686,6 +748,7 @@ function App() {
     settings,
     projectResolution,
     exportFormat,
+    audioProcessing,
     includeTranscript,
     removeNonVerbal,
     textConfidence,
@@ -694,7 +757,7 @@ function App() {
     analysisSignature,
     analysis,
     manualOverrides,
-  } : null, [source?.sourceId, sessionPath, settings, projectResolution, exportFormat, includeTranscript, removeNonVerbal, textConfidence, transcriptionModelId, duplicateMode, analysisSignature, analysis, manualOverrides]);
+  } : null, [source?.sourceId, sessionPath, settings, projectResolution, exportFormat, audioProcessing, includeTranscript, removeNonVerbal, textConfidence, transcriptionModelId, duplicateMode, analysisSignature, analysis, manualOverrides]);
 
   useEffect(() => {
     if (booting || !sessionPayload) return undefined;
@@ -722,7 +785,7 @@ function App() {
     setOpeningVideo(true);
     setStatus({ tone: "working", text: t("chooseVideo") });
     try {
-      const next = await window.roughcut.chooseVideo();
+      const next = await window.roughcut.chooseVideo({ kind: workMode });
       if (!next) { setStatus({ tone: "idle", text: t("chooseRecording") }); return false; }
       installSource(next); setStatus({ tone: "working", text: t("newProjectCreated") });
       return true;
@@ -783,9 +846,15 @@ function App() {
     setClosingProject(false);
     return !closeError;
   };
-  const performProjectSwitch = async (action) => action === "open" ? loadSession() : action === "close" ? closeProject() : chooseVideo();
+  const startRecording = () => { setRecorderOpen(true); setStatus({ tone: "idle", text: t("chooseRecording") }); return true; };
+  const performProjectSwitch = async (action) => {
+    if (action === "open") return loadSession();
+    if (action === "close") return closeProject();
+    if (action === "record") return (!source || await closeProject()) && startRecording();
+    return chooseVideo();
+  };
   const requestProjectSwitch = (action) => {
-    if (operationBusy) return;
+    if (operationBusy || recorderOpen) return;
     if (source) setProjectSwitchAction(action);
     else performProjectSwitch(action);
   };
@@ -793,7 +862,7 @@ function App() {
     const action = projectSwitchAction;
     if (!action) return;
     if (saveFirst && !await saveSession()) return;
-    if (action !== "close") setProjectSwitchAction(null);
+    if (action !== "close" && action !== "record") setProjectSwitchAction(null);
     await performProjectSwitch(action);
   };
 
@@ -813,11 +882,17 @@ function App() {
   const exportProject = async () => {
     if (!source || operationBusy || !analysisCurrent) return;
     setBusy(true);
-    try { const result = await window.roughcut.exportProject({ sourceId: source.sourceId, ...analysisInput, analysisSignature, projectResolution, exportFormat, analysis, automaticRemovals: analysis.automaticRemovals, manualOverrides }); if (result) setStatus({ tone: "success", text: result.rendered ? t("rendered", { name: result.path.split(/[\\/]/).at(-1), duration: clockTime(result.durationSeconds) }) : t("exported", { label: result.label, ranges: result.keptRanges, note: result.importNote }) }); }
+    try { const result = await window.roughcut.exportProject({ sourceId: source.sourceId, ...analysisInput, analysisSignature, projectResolution, exportFormat, audioProcessing, analysis, automaticRemovals: analysis.automaticRemovals, manualOverrides }); if (result) setStatus({ tone: "success", text: result.rendered ? t(audioProject ? "renderedAudio" : "rendered", { name: result.path.split(/[\\/]/).at(-1), duration: clockTime(result.durationSeconds) }) : t("exported", { label: result.label, ranges: result.keptRanges, note: result.importNote }) }); }
     catch (error) { const cancelled = /cancelled|abort/i.test(error.message); setStatus({ tone: cancelled ? "idle" : "error", text: cancelled ? t("renderCancelled") : error.message }); }
     finally { setBusy(false); setOperation(null); }
   };
   const cancelOperation = async () => { await window.roughcut.cancelOperation(); };
+  const finishRecording = (next) => {
+    setRecorderOpen(false);
+    installSource(next);
+    setAutoAnalyzeId(next.sourceId);
+    setStatus({ tone: "working", text: t("recordingOpened") });
+  };
   const chooseTranscriptionModel = async (modelId) => {
     const normalized = normalizeTranscriptionModelId(modelId);
     setTranscriptionModelId(normalized);
@@ -872,13 +947,21 @@ function App() {
   const changeLocale = (value) => { setLocalePreference(value); setLocaleVersion((version) => version + 1); };
   const selectDecision = (item) => setSelection(item);
   const removed = media ? removedSeconds(finalPlan.removals, media.frameRate) : 0;
-  const timelineSize = source ? resolveProjectResolution(source.media, projectResolution) : null;
+  const timelineSize = source && !audioProject ? resolveProjectResolution(source.media, projectResolution) : null;
   const selectedExport = EXPORT_FORMATS.find((item) => item.value === exportFormat) ?? EXPORT_FORMATS[0];
   const pacing = pacingOf(settings);
   const strength = strengthOf(textConfidence);
   const stages = ["silence", ...(effectiveTranscript || effectiveNonVerbal ? ["transcribe"] : []), ...(effectiveTranscript ? ["takes"] : []), ...(effectiveNonVerbal ? ["sounds"] : [])];
   const analysisOperation = operation?.operation === "analysis" ? operation : null;
   const rendering = busy && operation?.operation === "export" && operation.stage === "render";
+
+  // A finished recording is analysed as soon as its preview is ready, so the
+  // pauses are already cut when the project appears.
+  useEffect(() => {
+    if (!autoAnalyzeId || source?.sourceId !== autoAnalyzeId || operationBusy || analysisBlocked) return;
+    setAutoAnalyzeId(null);
+    analyze();
+  });
 
   if (booting) return <main className="app-shell boot-shell"><section className="boot-splash"><span className="brand-mark">ORC</span><strong>OpenRoughCut</strong><small>…</small><span className="spinner large"/></section></main>;
 
@@ -894,7 +977,9 @@ function App() {
 
   const inspector = source && <aside className="inspector panel"><div className="panel-heading"><span>{t("analysis")}</span><span className={`status-lamp ${status.tone}`}/></div>
     <div className="inspector-body">
-    <div className="source-meta"><strong title={source.name}>{source.name}</strong><dl><div><dt>{t("sourceResolution")}</dt><dd>{media.width}×{media.height}</dd></div><div><dt>{t("frameRate")}</dt><dd>{(media.frameRate.numerator / media.frameRate.denominator).toFixed(2)} fps</dd></div><div><dt>{t("duration")}</dt><dd>{clockTime(media.duration)}</dd></div></dl></div>
+    <div className="source-meta"><strong title={source.name}>{source.name}</strong>{audioProject
+      ? <dl><div><dt>{t("sampleRate")}</dt><dd>{(media.audioRate / 1000).toFixed(1)} kHz</dd></div><div><dt>{t("channels")}</dt><dd>{media.audioChannels === 1 ? t("mono") : media.audioChannels === 2 ? t("stereo") : media.audioChannels}</dd></div><div><dt>{t("duration")}</dt><dd>{clockTime(media.duration)}</dd></div></dl>
+      : <dl><div><dt>{t("sourceResolution")}</dt><dd>{media.width}×{media.height}</dd></div><div><dt>{t("frameRate")}</dt><dd>{(media.frameRate.numerator / media.frameRate.denominator).toFixed(2)} fps</dd></div><div><dt>{t("duration")}</dt><dd>{clockTime(media.duration)}</dd></div></dl>}</div>
     <fieldset className="control-stack" disabled={operationBusy}>
       <div className="control-group"><span className="control-title">{t("pacing")}</span>
         <Segmented label={t("pacing")} value={pacing} onChange={(key) => setSettings({ ...settings, ...PACING_PRESETS[key] })} options={[
@@ -935,7 +1020,7 @@ function App() {
   return <main className={`app-shell ${textMode ? "review-shell" : ""}`}>
     <header className="topbar">
       <ProjectMenu source={source} autosaveState={autosaveState} runtime={runtime} saving={saving} setupBusy={setupBusy} operationBusy={operationBusy}
-        onNew={() => requestProjectSwitch("new")} onOpen={() => requestProjectSwitch("open")} onSave={saveSession} onClose={() => requestProjectSwitch("close")}
+        onNew={() => requestProjectSwitch("new")} onRecord={() => requestProjectSwitch("record")} onOpen={() => requestProjectSwitch("open")} onSave={saveSession} onClose={() => requestProjectSwitch("close")}
         onSetup={() => setSetupOpen(true)} onLogs={showLogs} onStorage={() => setStorageOpen(true)} onLocale={changeLocale}/>
       {source && runtime?.coreReady && <div className="mode-switch" role="tablist" aria-label={t("editorMode")}>
         <button role="tab" aria-selected={textMode} className={textMode ? "active" : ""} disabled={!hasTranscript} onClick={() => setEditorMode("text")} title={hasTranscript ? `${t("modeText")} (⌘1)` : t("modeTextNeedsAnalysis")}><Icon>¶</Icon>{t("modeText")}</button>
@@ -944,17 +1029,33 @@ function App() {
       {runtime?.coreReady && source && <div className="top-actions">
         {!analysisCurrent && <button className="export-hint" onClick={analyze} disabled={operationBusy || analysisBlocked}>{analysisStale ? t("exportStale") : t("exportNeedsAnalysis")} ↻</button>}
         <div className="export-group">
-          <ExportMenu value={exportFormat} onChange={setExportFormat} disabled={operationBusy} media={media} resolution={projectResolution} onResolution={setProjectResolution}/>
+          {audioProject
+            ? <AudioExportMenu value={exportFormat} onChange={setExportFormat} disabled={operationBusy} processing={audioProcessing} onProcessing={setAudioProcessing}/>
+            : <ExportMenu value={exportFormat} onChange={setExportFormat} disabled={operationBusy} media={media} resolution={projectResolution} onResolution={setProjectResolution}/>}
           {rendering ? <ToolButton className="primary rendering" onClick={cancelOperation} title={t("cancel")} style={{ "--render-progress": `${operation.percent ?? 0}%` }}><span className="spinner"/> {t("renderingButton", { percent: operation.percent ?? 0 })}</ToolButton>
             : <ToolButton className="primary" onClick={exportProject} disabled={operationBusy || !analysisCurrent}><Icon>↗</Icon> {t("exportShort")}</ToolButton>}
         </div>
       </div>}
     </header>
-    {!runtime?.coreReady ? <SetupManager runtime={runtime} transcriptionModelId={transcriptionModelId} blocking installing={setupBusy} operation={operation} error={setupError} onModelChange={chooseTranscriptionModel} onInstall={prepareOpenRoughCut} onCancel={cancelOperation} onClose={() => {}} onShowLogs={showLogs}/> : !source ? <section className="empty-state"><p className="eyebrow">{t("emptyEyebrow")}</p><h1>{t("emptyTitleA")}<br/><em>{t("emptyTitleB")}</em></h1><p>{t("emptyBody")}</p><div className="empty-actions"><ToolButton className="hero-button" onClick={() => requestProjectSwitch("new")} disabled={openingVideo}>{openingVideo ? t("inspectingVideo") : t("createProject")} <Icon>{openingVideo ? "…" : "→"}</Icon></ToolButton><button className="open-project-link" onClick={() => requestProjectSwitch("open")} disabled={openingVideo}>{t("openSaved")}</button></div>{(openingVideo || status.tone === "error") && <div className={`empty-open-status ${status.tone}`} role="status" aria-live="polite"><div><strong>{openingVideo ? t("inspecting") : t("couldNotOpen")}</strong><span>{status.text}</span></div>{status.tone === "error" && <button onClick={showLogs}>{t("showLog").toUpperCase()}</button>}</div>}<div className="format-note">MOV · MP4 · M4V · MKV · WEBM <span>Final Cut Pro · Premiere Pro · Resolve</span></div></section> :
+    {!runtime?.coreReady ? <SetupManager runtime={runtime} transcriptionModelId={transcriptionModelId} blocking installing={setupBusy} operation={operation} error={setupError} onModelChange={chooseTranscriptionModel} onInstall={prepareOpenRoughCut} onCancel={cancelOperation} onClose={() => {}} onShowLogs={showLogs}/> : !source && recorderOpen ? <Recorder onCancel={() => setRecorderOpen(false)} onFinished={finishRecording} onShowLogs={showLogs}/> : !source ? <section className="empty-state">
+        <Segmented label={t("workMode")} value={workMode} onChange={chooseWorkMode} options={[{ value: "video", label: t("workVideo") }, { value: "audio", label: t("workAudio") }]}/>
+        <p className="eyebrow">{workMode === "audio" ? t("audioEyebrow") : t("emptyEyebrow")}</p>
+        {workMode === "audio" ? <h1>{t("audioTitleA")}<br/><em>{t("audioTitleB")}</em></h1> : <h1>{t("emptyTitleA")}<br/><em>{t("emptyTitleB")}</em></h1>}
+        <p>{workMode === "audio" ? t("audioBody") : t("emptyBody")}</p>
+        <div className="empty-actions">
+          {workMode === "audio" && <ToolButton className="hero-button record-hero" onClick={() => requestProjectSwitch("record")} disabled={openingVideo}><i className="rec-dot" aria-hidden="true"/> {t("startRecording")}</ToolButton>}
+          <ToolButton className={workMode === "audio" ? "secondary-hero" : "hero-button"} onClick={() => requestProjectSwitch("new")} disabled={openingVideo}>{openingVideo ? t("inspectingVideo") : workMode === "audio" ? t("openAudioFile") : t("createProject")} <Icon>{openingVideo ? "…" : "→"}</Icon></ToolButton>
+          <button className="open-project-link" onClick={() => requestProjectSwitch("open")} disabled={openingVideo}>{t("openSaved")}</button>
+        </div>
+        {(openingVideo || status.tone === "error") && <div className={`empty-open-status ${status.tone}`} role="status" aria-live="polite"><div><strong>{openingVideo ? t("inspecting") : t("couldNotOpen")}</strong><span>{status.text}</span></div>{status.tone === "error" && <button onClick={showLogs}>{t("showLog").toUpperCase()}</button>}</div>}
+        {workMode === "audio"
+          ? <div className="format-note">MP3 · WAV · M4A · FLAC · OGG <span>{t("audioExportsNote")}</span></div>
+          : <div className="format-note">MOV · MP4 · M4V · MKV · WEBM <span>Final Cut Pro · Premiere Pro · Resolve</span></div>}
+      </section> :
       <div className={`workspace ${textMode ? "text-workspace" : ""}`}>
         {textMode && <TranscriptReview key={source.sourceId} transcript={analysis.transcript} candidates={analysis.textCandidates ?? []} removals={finalPlan.removals} manualOverrides={manualOverrides} rate={media.frameRate.numerator / media.frameRate.denominator} currentTime={currentTime} playing={playing} active={textMode && !projectSwitchAction && !setupOpen && !storageOpen} onSeek={seek} onPlayRange={playReview} onEdit={(action, start, end) => reviewBatch([{ action, start, end }])} onBatch={reviewBatch} onUndo={undo} canUndo={past.length > 0}/>}
 
-        <section className="viewer-panel panel"><div className="panel-heading"><span>{t("preview")}</span>{timelineSize && <small>{timelineSize.width}×{timelineSize.height}</small>}</div><div className="viewer">
+        <section className={`viewer-panel panel ${audioProject ? "audio-viewer" : ""}`}><div className="panel-heading"><span>{t("preview")}</span>{timelineSize && <small>{timelineSize.width}×{timelineSize.height}</small>}</div><div className="viewer">
           {source.previewUrl && [0, 1].map((index) => <video key={`${source.previewUrl}#${index}`} ref={playerRefs[index]} className={activePlayer === index ? "active" : ""} src={source.previewUrl} preload="auto" onTimeUpdate={onTimeUpdate}
             onPlay={(event) => { if (event.currentTarget === videoRef.current) setPlaying(true); }} onPause={(event) => { if (event.currentTarget === videoRef.current) setPlaying(false); }}
             onLoadedData={() => setPlaybackError(null)} onError={onVideoError} playsInline aria-hidden={activePlayer !== index} />)}
@@ -962,6 +1063,7 @@ function App() {
           {!source.previewUrl && !proxyBusy && !previewError && <div className="media-error"><strong>{t("proxyMissing")}</strong><span>{t("proxyMissingBody")}</span><button onClick={() => buildPreview(source)}>{t("rebuildPreview")}</button></div>}
           {previewError && !proxyBusy && <div className="media-error"><strong>{t("previewFailed")}</strong><span>{previewError}</span><button onClick={() => buildPreview(source)}>{t("tryAgain")}</button></div>}
           {playbackError && !proxyBusy && <div className="media-error"><strong>{t("playbackInterrupted")}</strong><span>{t("playbackSafe", { error: playbackError })}</span><div className="error-actions"><button onClick={reloadPlayback}>{t("reloadPreview")}</button><button onClick={() => buildPreview(source)}>{t("rebuildProxy")}</button></div></div>}
+          {audioProject && source.previewUrl && <div className="audio-stage" aria-hidden="true"><span className={`audio-glyph ${playing ? "playing" : ""}`}><i/><i/><i/><i/><i/></span><strong>{source.name}</strong><small>{preview ? t("audioStageEdited") : t("audioStageSource")}</small></div>}
           <div className="viewer-grid" aria-hidden="true" />
         </div><div className="transport"><button className="transport-play" onClick={togglePlayback} disabled={!source.previewUrl} aria-label={playing ? t("pause") : t("play")}>{playing ? "Ⅱ" : "▶"}</button><output>{timecode(currentTime, media.frameRate)}</output><input className="transport-line" aria-label={t("sourcePosition")} type="range" min="0" max={media.duration} step={media.frameRate.denominator / media.frameRate.numerator} value={Math.min(currentTime, media.duration)} onChange={(event) => seek(Number(event.target.value))}/><button className={`preview-toggle ${preview ? "active" : ""}`} onClick={() => setPreview(!preview)} title={t("editedPreviewHint")}><i/> {t("editedPreview", { on: preview })}</button></div>
           {textMode && <div className="overview-wrap">{resultBlock}<Overview duration={media.duration} waveform={currentWaveform} keeps={keepSeconds} currentTime={currentTime} onSeek={seek} title={t("overview")}/></div>}
@@ -971,7 +1073,7 @@ function App() {
 
         <section className="timeline-panel panel"><div className="timeline-toolbar"><div><strong>{t("timeline")}</strong><Segmented label={t("timelineView")} value={timelineView} onChange={chooseTimelineView} options={[{ value: "source", label: t("viewSource") }, { value: "edited", label: t("viewEdited") }]}/></div>
           {analysisSignature ? <div className="toolbar-result"><span>{t("finalLength")}</span><strong>{clockTime(media.duration - removed)}</strong><small>{t("ofOriginal", { total: clockTime(media.duration), percent: Math.round(removed / media.duration * 100) })}</small></div> : <div/>}<div className="edit-tools"><ToolButton onClick={undo} disabled={!past.length} title={t("undo")}>↶</ToolButton><ToolButton onClick={redo} disabled={!future.length} title={t("redo")}>↷</ToolButton><label className="zoom-control">− <input aria-label={t("zoom")} type="range" min="0.5" max="20" step="0.5" value={zoom} onChange={(e) => setZoom(Number(e.target.value))}/> +</label></div></div>
-          <Timeline key={timelineView} collapsed={timelineView === "edited"} media={media} waveform={currentWaveform} keeps={keepSeconds} decisions={silenceDecisions} textCandidates={textDecisions} manualOverrides={manualOverrides} selection={selection} onSelect={selectDecision} onCreateRemove={(start, end) => createOverride("remove", start, end)} onSeek={seek} currentTime={currentTime} zoom={zoom}/>
+          <Timeline key={timelineView} audio={audioProject} collapsed={timelineView === "edited"} media={media} waveform={currentWaveform} keeps={keepSeconds} decisions={silenceDecisions} textCandidates={textDecisions} manualOverrides={manualOverrides} selection={selection} onSelect={selectDecision} onCreateRemove={(start, end) => createOverride("remove", start, end)} onSeek={seek} currentTime={currentTime} zoom={zoom}/>
           <div className="selection-bar">{selectedManual ? <><span>{t("manualEdit")}</span><output>{timecode(selectedManual.start, media.frameRate)} — {timecode(selectedManual.end, media.frameRate)}</output><button className={selectedManual.action === "remove" ? "active remove" : ""} onClick={() => setSelectedAction("remove")}>{t("remove")} <kbd>R</kbd></button><button className={selectedManual.action === "keep" ? "active keep" : ""} onClick={() => setSelectedAction("keep")}>{t("keep")} <kbd>K</kbd></button><button onClick={clearSelectedOverride}>{t("clear")} <kbd>⌫</kbd></button></> : selection ? <><span>{candidateLabel(selection.reason)}</span><output>{timecode(selection.start, media.frameRate)} — {timecode(selection.end, media.frameRate)}</output>{selection.applied ? <><button className="keep" onClick={() => createOverride("keep", selection.start, selection.end, selection.key)}>{t("keepRegion")}</button><button onClick={useAutomaticDecision}>{t("useSuggestion")}</button></> : <button className="remove" disabled={selection.canApply === false} title={selection.canApply === false ? t("noTiming") : undefined} onClick={() => createOverride("remove", selection.start, selection.end, selection.key)}>{selection.reason === "non-verbal" ? t("removeSound") : selection.requiresFactConfirmation ? t("confirmFact") : selection.requiresQualityConfirmation ? t("confirmTake") : t("removeTake")}</button>}</> : <span className="selection-hint">{timelineView === "edited" ? t("editedHint") : t("selectionHint")}</span>}</div>
         </section>
       </div>}

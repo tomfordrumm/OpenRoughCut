@@ -1,5 +1,14 @@
 import { run } from "./process.js";
 
+/**
+ * Audio-only recordings have no frames, so the edit plan counts time in
+ * hundredths of a second: fine enough for cuts, and timecode shows 1/100 s.
+ */
+export const AUDIO_FRAME_RATE = Object.freeze({ numerator: 100, denominator: 1 });
+
+/** True for a probe result without a picture (podcast and voice recordings). */
+export const isAudioOnly = (media) => media?.hasVideo === false;
+
 function parseRate(value) {
   const [numerator, denominator = "1"] = String(value).split("/").map(Number);
   if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || numerator <= 0 || denominator <= 0) {
@@ -60,19 +69,46 @@ export function displayDimensions(video) {
 export async function probeMedia(inputPath, { signal, ffprobeCommand = "ffprobe" } = {}) {
   const { stdout } = await run(ffprobeCommand, [
     "-v", "error",
-    "-show_entries", "format=duration,format_name:format_tags=timecode:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout:stream_tags=timecode,rotate:stream_side_data=rotation",
+    "-show_entries", "format=duration,format_name:format_tags=timecode:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout:stream_tags=timecode,rotate:stream_disposition=attached_pic:stream_side_data=rotation",
     "-of", "json",
     inputPath,
   ], { signal });
+  return mediaFromProbe(JSON.parse(stdout));
+}
 
-  const data = JSON.parse(stdout);
-  const video = data.streams?.find((stream) => stream.codec_type === "video");
+/** The probe result for ffprobe's JSON (`-show_entries` as in probeMedia). */
+export function mediaFromProbe(data) {
+  // Cover art in an MP3 or M4A shows up as a one-picture video stream; it is
+  // not a recording's picture.
+  const video = data.streams?.find((stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1);
   const audio = data.streams?.find((stream) => stream.codec_type === "audio");
   const duration = Number(data.format?.duration);
 
-  if (!video) throw new Error("The input file has no video stream.");
   if (!audio) throw new Error("The input file has no audio stream to analyse.");
   if (!Number.isFinite(duration) || duration <= 0) throw new Error("Could not determine the media duration.");
+
+  const audioChannels = Number(audio.channels) || 2;
+  const audioFields = {
+    audioChannels,
+    audioRate: Number(audio.sample_rate) || 48000,
+    audioLayout: typeof audio.channel_layout === "string" && audio.channel_layout ? audio.channel_layout : audioChannels === 2 ? "stereo" : audioChannels === 1 ? "mono" : "unknown",
+    audioCodec: typeof audio.codec_name === "string" ? audio.codec_name : "unknown",
+    formatNames: typeof data.format?.format_name === "string" ? data.format.format_name.split(",") : [],
+  };
+  if (!video) {
+    return {
+      duration,
+      hasVideo: false,
+      width: 0,
+      height: 0,
+      frameRate: AUDIO_FRAME_RATE,
+      ...audioFields,
+      videoCodec: "none",
+      sourceTimecode: "00:00:00:00",
+      sourceStartFrame: 0,
+      sourceTimecodeDisplayFormat: "NDF",
+    };
+  }
 
   const rateValue = video.avg_frame_rate !== "0/0" ? video.avg_frame_rate : video.r_frame_rate;
   const frameRate = parseRate(rateValue);
@@ -80,20 +116,16 @@ export async function probeMedia(inputPath, { signal, ffprobeCommand = "ffprobe"
   const parsedTimecode = parseMediaTimecode(timecodeTag(video.tags), frameRate)
     ?? parseMediaTimecode(streamTimecode, frameRate)
     ?? parseMediaTimecode(timecodeTag(data.format?.tags), frameRate);
-  const audioChannels = Number(audio.channels) || 2;
   const dimensions = displayDimensions(video);
 
   return {
     duration,
+    hasVideo: true,
     width: dimensions.width,
     height: dimensions.height,
     frameRate,
-    audioChannels,
-    audioRate: Number(audio.sample_rate) || 48000,
-    audioLayout: typeof audio.channel_layout === "string" && audio.channel_layout ? audio.channel_layout : audioChannels === 2 ? "stereo" : audioChannels === 1 ? "mono" : "unknown",
+    ...audioFields,
     videoCodec: typeof video.codec_name === "string" ? video.codec_name : "unknown",
-    audioCodec: typeof audio.codec_name === "string" ? audio.codec_name : "unknown",
-    formatNames: typeof data.format?.format_name === "string" ? data.format.format_name.split(",") : [],
     sourceTimecode: parsedTimecode?.string ?? "00:00:00:00",
     sourceStartFrame: parsedTimecode?.frame ?? 0,
     sourceTimecodeDisplayFormat: parsedTimecode?.displayFormat ?? "NDF",

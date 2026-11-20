@@ -95,6 +95,28 @@ This writes `recording.roughcut.mp4`:
 
 The desktop app offers the same output as **Video MP4** in the export menu.
 
+### Audio recordings and podcasts
+
+An audio-only file (MP3, WAV, M4A, FLAC, OGG…) is cut the same way and
+rendered to one audio file. Without `--format`, it is exported as MP3:
+
+```bash
+node packages/cli/src/cli.js episode.wav --voice podcast --denoise
+```
+
+- `--format mp3|m4a|wav` picks the file type. Timeline formats need a video source.
+- `--voice` picks the voice chain applied after the cuts are joined:
+  `off` (cuts only), `light`, `podcast` (default) or `radio`. Every preset
+  except `off` filters low rumble, compresses and normalizes loudness in two
+  passes: −16 LUFS for `light` and `podcast`, −14 LUFS for `radio`.
+- `--denoise` adds FFmpeg's adaptive noise reduction for a steady fan or hum.
+
+In the desktop app, switch the start screen to **Audio**. **Start recording**
+records takes from a microphone; each take is written to
+`Music/OpenRoughCut/<date time>/` as it is recorded. **Done** joins the takes
+into one FLAC in that folder, opens it as a project and cuts the pauses. The
+export menu then offers MP3, M4A or WAV and the voice presets.
+
 Run `node packages/cli/src/cli.js --help` for all options.
 
 ## Desktop app

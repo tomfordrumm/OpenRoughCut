@@ -12,8 +12,9 @@ export {
 } from "./pipeline.js";
 export { assertReviewPacket, assertSameSource, buildReviewPacket, DECISIONS_FORMAT, REVIEW_FORMAT, sourceFingerprint } from "./agent-review.js";
 export { DEFAULT_DUPLICATE_MODE, DUPLICATE_MODES, LAST_TAKE_DUPLICATE_MODE } from "./duplicate-modes.js";
-export { detectSilences, probeMedia } from "./media.js";
+export { AUDIO_FRAME_RATE, detectSilences, isAudioOnly, probeMedia } from "./media.js";
+export { AUDIO_FORMATS, DEFAULT_AUDIO_PROCESSING, normalizeAudioProcessing, renderAudio, VOICE_PRESETS } from "./render-audio.js";
 export { isStandardResolution, PROJECT_RESOLUTIONS, resolveProjectResolution } from "./resolution.js";
 export { analysisFingerprint, analysisIsCurrent, ANALYSIS_VERSION } from "./session.js";
-export { TIMELINE_EXPORTS, timelineExportFor } from "./timeline-export.js";
+export { exportFitsMedia, TIMELINE_EXPORTS, timelineExportFor } from "./timeline-export.js";
 export { DEFAULT_TRANSCRIPTION_MODEL_ID, TRANSCRIPTION_MODEL_OPTIONS } from "./transcription-models.js";

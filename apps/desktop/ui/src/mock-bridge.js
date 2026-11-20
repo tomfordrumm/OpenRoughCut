@@ -9,6 +9,15 @@ const media = {
   frameRate: { numerator: 30000, denominator: 1001 },
   audioChannels: 2,
 };
+const audioMedia = {
+  hasVideo: false,
+  width: 0,
+  height: 0,
+  duration: 842.4,
+  frameRate: { numerator: 100, denominator: 1 },
+  audioChannels: 1,
+  audioRate: 48000,
+};
 const automaticRemovals = [
   { startFrame: 2200, endFrame: 2950 },
   { startFrame: 8760, endFrame: 10200 },
@@ -28,6 +37,9 @@ const readyRuntime = {
   model: { ...TRANSCRIPTION_MODEL_OPTIONS[0], ready: true, source: "downloaded" },
   vadModel: { ready: true, source: "downloaded" },
 };
+
+// The same removals in hundredths of a second, for the audio project.
+const audioRemovals = automaticRemovals.map((range) => ({ startFrame: Math.round(range.startFrame * 100 / 29.97), endFrame: Math.round(range.endFrame * 100 / 29.97) }));
 
 export function createMockBridge(mode) {
   const setupRuntime = {
@@ -58,6 +70,8 @@ export function createMockBridge(mode) {
     manualOverrides: [{ id: "mock-keep", action: "keep", start: 98, end: 101, originKey: null }],
     sessionPath: "/Users/demo/interview.roughcut",
   } : null;
+  const audioSource = { sourceId: "mock-audio", name: "Recording 2026-11-20 14-05-33.flac", media: audioMedia };
+  let activeMedia = recovered?.media ?? media;
   const noOperation = () => Promise.resolve({ cancelled: false });
   const listeners = new Set();
   const emit = (update) => listeners.forEach((listener) => listener(update));
@@ -78,7 +92,18 @@ export function createMockBridge(mode) {
     installDependencies: async () => readyRuntime,
     cancelOperation: noOperation,
     showLogs: async () => ({ path: "/tmp/OpenRoughCut/logs/openroughcut.log" }),
-    chooseVideo: async () => recovered,
+    chooseVideo: async (request) => { const next = request?.kind === "audio" ? audioSource : recovered; activeMedia = next?.media ?? media; return next; },
+    recording: {
+      permission: async () => ({ granted: true, status: "granted" }),
+      openSettings: async () => ({ opened: true }),
+      start: async () => ({ recordingId: "mock-recording", directory: "/Users/demo/Music/OpenRoughCut/2026-11-20 14-05-33" }),
+      startTake: (() => { let n = 0; return async () => ({ takeId: `mock-take-${++n}`, index: n }); })(),
+      append: async ({ chunk }) => ({ bytes: chunk?.byteLength ?? 0 }),
+      stopTake: async ({ takeId }) => ({ takeId, bytes: 4096, url: null }),
+      discardTake: async () => ({ discarded: true }),
+      close: async () => ({ closed: true }),
+      finish: async () => { emit({ operation: "recording", phase: "running", message: "Joining takes…" }); await wait(600); activeMedia = audioMedia; return audioSource; },
+    },
     preparePreview: async () => ({ previewUrl: null, cached: true }),
     listProxies: async () => ({ cacheLocation: "/Users/demo/Library/Caches/OpenRoughCut", totalSize: 0, proxies: [] }),
     deleteProxies: async () => ({ deletedIds: [] }),
@@ -90,7 +115,8 @@ export function createMockBridge(mode) {
         else { emit({ operation: "analysis", phase: "running", stage, percent: null, message: stage }); await wait(450); }
       }
       emit({ operation: "analysis", phase: "done", stage: "done", percent: 100, message: "Found 3 applied cuts" });
-      return { media, silences: [], silenceRemovals: automaticRemovals, automaticRemovals, textCandidates: [], transcript: null };
+      const removals = activeMedia.hasVideo === false ? audioRemovals : automaticRemovals;
+      return { media: activeMedia, silences: [], silenceRemovals: removals, automaticRemovals: removals, textCandidates: [], transcript: null };
     },
     saveSession: async () => ({ path: "/Users/demo/interview.roughcut", savedAt: new Date().toISOString() }),
     autosaveSession: async () => ({ path: "/Users/demo/recovery-session.json", savedAt: new Date().toISOString() }),
@@ -99,7 +125,9 @@ export function createMockBridge(mode) {
     loadSession: async () => recovered,
     finishSessionFlush: () => {},
     onSessionFlushRequest: () => () => {},
-    exportProject: async () => ({ label: "FCPXML", keptRanges: 4 }),
+    exportProject: async (request) => (["mp3", "m4a", "wav"].includes(request?.exportFormat)
+      ? { label: request.exportFormat.toUpperCase(), keptRanges: 4, rendered: true, path: `/Users/demo/Recording.roughcut.${request.exportFormat}`, durationSeconds: 760 }
+      : { label: "FCPXML", keptRanges: 4 }),
     onProgress: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }

@@ -10,6 +10,11 @@ function contentType(filePath) {
     case ".mov": return "video/quicktime";
     case ".webm": return "video/webm";
     case ".mkv": return "video/x-matroska";
+    case ".mp3": return "audio/mpeg";
+    case ".m4a": return "audio/mp4";
+    case ".wav": return "audio/wav";
+    case ".flac": return "audio/flac";
+    case ".ogg": case ".opus": return "audio/ogg";
     default: return "application/octet-stream";
   }
 }
