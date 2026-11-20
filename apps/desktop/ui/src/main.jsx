@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { removalAtFrame } from "@openroughcut/core/edit-plan.js";
-import { playbackFrameAtTime, playbackJumps, seekTimeAfterRemoval, upcomingJump } from "../../src/playback.js";
+import { isNaturalOrder, jumpAt, moveClip } from "@openroughcut/core/arrangement.js";
 import { analysisFingerprint, analysisIsCurrent } from "@openroughcut/core/session.js";
 import { DEFAULT_TRANSCRIPTION_MODEL_ID, normalizeTranscriptionModelId } from "@openroughcut/core/transcription-models.js";
 import { DEFAULT_DUPLICATE_MODE } from "@openroughcut/core/duplicate-modes.js";
@@ -307,15 +307,34 @@ function StorageManager({ sourceId, onClose, onDeleted }) {
   </div>;
 }
 
-// Kept ranges laid end to end: `at` is where each one starts in the edited video.
+// Kept ranges laid end to end in playing order: `at` is where each one starts
+// in the edited result; `moved` marks a join where the clip before is not the
+// one that came before it in the recording (a join made by rearranging).
 function editedClips(keeps) {
   let at = 0;
-  return keeps.map((keep) => { const clip = { ...keep, at, gapBefore: 0 }; at += keep.end - keep.start; return clip; })
-    .map((clip, i, all) => ({ ...clip, gapBefore: i ? clip.start - all[i - 1].end : clip.start }));
+  const bySource = [...keeps].sort((a, b) => a.start - b.start);
+  const previousInSource = new Map(bySource.map((keep, i) => [keep, bySource[i - 1] ?? null]));
+  return keeps.map((keep, i) => {
+    const clip = { ...keep, at, index: i, gapBefore: i ? keep.start - keeps[i - 1].end : keep.start, moved: i > 0 && previousInSource.get(keep) !== keeps[i - 1] };
+    at += keep.end - keep.start;
+    return clip;
+  });
 }
 
-function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions, textCandidates, manualOverrides, selection, onSelect, onCreateRemove, onSeek, currentTime, zoom }) {
+/** Where a dragged clip would land: its index among the other clips, and the marker's view time. */
+function dropTarget(clips, draggedIndex, viewTime) {
+  const others = clips.filter((clip) => clip.index !== draggedIndex);
+  const target = others.findIndex((clip) => viewTime < clip.at + (clip.end - clip.start) / 2);
+  const index = target < 0 ? others.length : target;
+  const last = clips.at(-1);
+  return { index, at: index < others.length ? others[index].at : (last ? last.at + last.end - last.start : 0) };
+}
+
+function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions, textCandidates, manualOverrides, selection, onSelect, onCreateRemove, onMoveClip, onSeek, currentTime, zoom }) {
   const dragRef = useRef(null);
+  const canvasRef = useRef(null);
+  const moveRef = useRef(null);
+  const [moving, setMoving] = useState(null);
   const scrollRef = useRef(null);
   const scrollFrameRef = useRef(null);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -331,7 +350,11 @@ function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions,
   }, [collapsed, clips]);
   const toView = useCallback((value) => {
     if (!collapsed) return value;
-    const clip = clips.find((c) => value < c.end) ?? clips.at(-1);
+    // Clips may play out of recording order: find the one holding this time,
+    // else (inside a cut) the next one in the recording.
+    const clip = clips.find((c) => value >= c.start && value < c.end)
+      ?? clips.reduce((best, c) => (c.start > value && (!best || c.start < best.start) ? c : best), null)
+      ?? clips.at(-1);
     return clip ? clip.at + Math.min(clip.end - clip.start, Math.max(0, value - clip.start)) : 0;
   }, [collapsed, clips]);
   // A short recording fills the panel instead of ending mid-way.
@@ -374,6 +397,37 @@ function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions,
     const rect = event.currentTarget.getBoundingClientRect();
     return Math.max(0, Math.min(span, (event.clientX - rect.left) / width * span));
   };
+  // Edited view: drag a clip to move it (the others close up around it, like a
+  // magnetic timeline); ⌥-drag across clips still marks a range to cut.
+  const canvasTime = (event) => {
+    const rect = canvasRef.current.getBoundingClientRect();
+    return Math.max(0, Math.min(span, (event.clientX - rect.left) / width * span));
+  };
+  const onClipPointerDown = (clip) => (event) => {
+    if (event.button !== 0 || event.altKey || !onMoveClip) return;
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    moveRef.current = { index: clip.index, startX: event.clientX, moved: false, time: canvasTime(event) };
+  };
+  const onClipPointerMove = (event) => {
+    const move = moveRef.current;
+    if (!move) return;
+    const dx = event.clientX - move.startX;
+    if (!move.moved && Math.abs(dx) < 4) return;
+    move.moved = true;
+    const target = dropTarget(clips, move.index, canvasTime(event));
+    move.target = target.index;
+    setMoving({ index: move.index, dx, markerAt: target.at });
+  };
+  const onClipPointerUp = (event) => {
+    const move = moveRef.current;
+    moveRef.current = null;
+    setMoving(null);
+    if (!move) return;
+    event.stopPropagation();
+    if (move.moved) onMoveClip(move.index, move.target ?? move.index);
+    else onSeek(toSource(move.time));
+  };
   const onPointerDown = (event) => {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -411,14 +465,18 @@ function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions,
   const visibleClips = clips.filter((clip) => clip.at + clip.end - clip.start >= viewport.start && clip.at <= viewport.end);
 
   return <div className="timeline-scroll" ref={scrollRef} onScroll={scheduleViewportUpdate}>
-    <div className={`timeline-canvas ${collapsed ? "collapsed" : ""}`} style={{ width }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+    <div ref={canvasRef} className={`timeline-canvas ${collapsed ? "collapsed" : ""} ${moving ? "moving" : ""}`} style={{ width }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
       <div className="drag-ghost" />
       <div className="ruler">{ticks.map((tick) => <div className="tick" key={tick} style={{ left: `${tick / span * 100}%` }}><span>{timecode(tick, media.frameRate).slice(0, 8)}</span></div>)}</div>
       {collapsed ? <div className="track track-video track-edited"><span className="track-label">{t("trackEdited")}</span>
-        {visibleClips.map((clip, i) => <div key={`edited-${clip.start}`} className={`edited-clip ${clip.at > 0 ? "has-join" : ""}`} style={{ left: `${clip.at / span * 100}%`, width: `${(clip.end - clip.start) / span * 100}%` }}
-          title={`${clockTime(clip.start)}–${clockTime(clip.end)}${clip.at > 0 ? ` · ${t("joinRemoved", { seconds: clip.gapBefore.toFixed(1) })}` : ""}`}>
+        {visibleClips.map((clip) => <div key={`edited-${clip.start}`} role="button" tabIndex={-1} aria-label={t("clipLabel", { from: clockTime(clip.start), to: clockTime(clip.end) })}
+          className={`edited-clip ${clip.at > 0 ? "has-join" : ""} ${clip.moved ? "moved" : ""} ${moving?.index === clip.index ? "dragging" : ""}`}
+          style={{ left: `${clip.at / span * 100}%`, width: `${(clip.end - clip.start) / span * 100}%`, ...(moving?.index === clip.index ? { transform: `translateX(${moving.dx}px)` } : {}) }}
+          title={`${clockTime(clip.start)}–${clockTime(clip.end)}${clip.moved ? ` · ${t("clipMoved")}` : clip.at > 0 ? ` · ${t("joinRemoved", { seconds: clip.gapBefore.toFixed(1) })}` : ""}`}
+          onPointerDown={onClipPointerDown(clip)} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} onPointerCancel={onClipPointerUp}>
           <WaveformCanvas waveform={waveform} keeps={[clip]} start={clip.start} end={clip.end} />
         </div>)}
+        {moving && <i className="drop-marker" style={{ left: `${moving.markerAt / span * 100}%` }} aria-hidden="true"/>}
       </div> : <>
         <div className="track track-video"><span className="track-label">{audio ? t("trackAudio") : t("trackVideo")}</span>
           {visible(keeps).map((keep) => <i key={`clip-${keep.start}`} className="clip" style={{ left: `${keep.start / span * 100}%`, width: `${(keep.end - keep.start) / span * 100}%` }} />)}
@@ -470,6 +528,8 @@ function App() {
   const [analysis, setAnalysis] = useState(EMPTY_ANALYSIS);
   const [analysisSignature, setAnalysisSignature] = useState(null);
   const [manualOverrides, setManualOverrides] = useState([]);
+  // Playing order of the kept parts (source ranges); null is the recording's own order.
+  const [arrangement, setArrangement] = useState(null);
   const [past, setPast] = useState([]);
   const [future, setFuture] = useState([]);
   const [selection, setSelection] = useState(null);
@@ -534,8 +594,8 @@ function App() {
   const finalPlan = useMemo(() => {
     if (!media) return { removals: [], keeps: [], durationFrames: 0 };
     // The same plan function the desktop export and the CLI use.
-    return buildPlan({ ...analysis, media, settings: { keepPause: settings.keepPause } }, manualOverrides);
-  }, [analysis, manualOverrides, media, settings.keepPause]);
+    return buildPlan({ ...analysis, media, settings: { keepPause: settings.keepPause } }, manualOverrides, { arrangement });
+  }, [analysis, manualOverrides, arrangement, media, settings.keepPause]);
   const keepSeconds = useMemo(() => media ? finalPlan.keeps.map((keep) => ({ start: framesToSeconds(keep.startFrame, media.frameRate), end: framesToSeconds(keep.endFrame, media.frameRate) })) : [], [finalPlan, media]);
   const currentWaveform = waveform && waveform.sourceId === source?.sourceId ? waveform.data : null;
 
@@ -596,7 +656,9 @@ function App() {
       ? setTimeout(() => callback(performance.now(), { mediaTime: players[index].currentTime }), 15)
       : players[index].requestVideoFrameCallback(callback);
     const unschedule = (index, handle) => audioOnly ? clearTimeout(handle) : players[index].cancelVideoFrameCallback(handle);
-    const jumps = playbackJumps(finalPlan.removals, media.frameRate, media.duration);
+    // Clips in playing order; a jump may go backwards when clips were moved.
+    const clips = keepSeconds;
+    const landing = frame * 0.05; // just inside the next kept frame
     const handles = [null, null];
     let switchTimer = null;
     const skipping = () => (reviewRef.current ? reviewRef.current.edited : preview);
@@ -636,7 +698,7 @@ function App() {
       const player = players[index];
       if (index === activeIndex.current && !player.paused && skipping()) {
         const time = metadata.mediaTime;
-        const jump = upcomingJump(jumps, time);
+        const jump = jumpAt(clips, time, media.duration, { landing });
         if (jump && time >= jump.start) {
           // Already inside a cut: playback started there, or the switch was late.
           if (!switchTimer) seekPast(player, jump);
@@ -653,11 +715,25 @@ function App() {
       players.forEach((player, index) => { if (handles[index] != null) unschedule(index, handles[index]); player.dataset.target = ""; });
       if (switchTimer) clearTimeout(switchTimer);
     };
-  }, [media, preview, finalPlan.removals, source?.previewUrl]);
+  }, [media, preview, keepSeconds, source?.previewUrl]);
 
-  const replaceOverrides = useCallback((next) => { setPast((items) => [...items.slice(-49), manualOverrides]); setFuture([]); setManualOverrides(next); }, [manualOverrides]);
-  const undo = useCallback(() => { if (!past.length) return; setFuture((items) => [manualOverrides, ...items]); setManualOverrides(past.at(-1)); setPast((items) => items.slice(0, -1)); setSelection(null); }, [past, manualOverrides]);
-  const redo = useCallback(() => { if (!future.length) return; setPast((items) => [...items, manualOverrides]); setManualOverrides(future[0]); setFuture((items) => items.slice(1)); setSelection(null); }, [future, manualOverrides]);
+  // Undo covers cuts and clip order together: each step is a snapshot of both.
+  const snapshot = { manualOverrides, arrangement };
+  const restore = (state) => { setManualOverrides(state.manualOverrides); setArrangement(state.arrangement); };
+  const remember = () => { setPast((items) => [...items.slice(-49), snapshot]); setFuture([]); };
+  const replaceOverrides = (next) => { remember(); setManualOverrides(next); };
+  const replaceArrangement = (next) => { remember(); setArrangement(next); };
+  const undo = useCallback(() => { if (!past.length) return; setFuture((items) => [snapshot, ...items]); restore(past.at(-1)); setPast((items) => items.slice(0, -1)); setSelection(null); }, [past, manualOverrides, arrangement]);
+  const redo = useCallback(() => { if (!future.length) return; setPast((items) => [...items, snapshot]); restore(future[0]); setFuture((items) => items.slice(1)); setSelection(null); }, [future, manualOverrides, arrangement]);
+  const moveEditedClip = (from, to) => {
+    if (!media) return;
+    const clip = keepSeconds[from];
+    const others = keepSeconds.filter((_, index) => index !== from);
+    if (!clip || to === from) return;
+    const next = moveClip(arrangement, keepSeconds, clip, others[to] ?? null, media.duration);
+    replaceArrangement(isNaturalOrder(next, media.duration) ? null : next);
+  };
+  const arranged = Boolean(media && arrangement && !isNaturalOrder(arrangement, media.duration));
   const selectedManual = selection?.kind === "manual" ? manualOverrides.find((item) => `manual:${item.id}` === selection.key) : null;
   const clearSelectedOverride = useCallback(() => {
     if (!selectedManual) return;
@@ -710,7 +786,7 @@ function App() {
   };
   const installSource = useCallback((next, loaded = null) => {
     videoRef.current?.pause();
-    setSource({ ...next, previewUrl: null }); setSourceNote(null); setAnalysis(loaded?.analysis ?? EMPTY_ANALYSIS); setManualOverrides(loaded?.manualOverrides ?? []);
+    setSource({ ...next, previewUrl: null }); setSourceNote(null); setAnalysis(loaded?.analysis ?? EMPTY_ANALYSIS); setManualOverrides(loaded?.manualOverrides ?? []); setArrangement(loaded?.arrangement ?? null);
     setSessionPath(loaded?.sessionPath ?? null); setAnalysisSignature(loaded?.analysisSignature ?? null);
     setPast([]); setFuture([]); setSelection(null); setCurrentTime(0); setPreview(true); setPlaying(false); setZoom(2); setPreviewError(null); setPlaybackError(null); roughSeekRef.current = false; reviewRef.current = null;
     if (loaded) {
@@ -724,7 +800,7 @@ function App() {
 
   const resetProject = useCallback(() => {
     videoRef.current?.pause();
-    setSource(null); setSourceNote(null); setSessionPath(null); setAnalysis(EMPTY_ANALYSIS); setAnalysisSignature(null); setManualOverrides([]);
+    setSource(null); setSourceNote(null); setSessionPath(null); setAnalysis(EMPTY_ANALYSIS); setAnalysisSignature(null); setManualOverrides([]); setArrangement(null);
     setPast([]); setFuture([]); setSelection(null); applyDefaults();
     setZoom(2); setCurrentTime(0); setPreview(true); setPlaying(false); setOperation(null); setStorageOpen(false); setPreviewError(null); setPlaybackError(null); roughSeekRef.current = false; reviewRef.current = null;
     setAutosaveState({ tone: "idle", key: "recoveryIdle" });
@@ -768,7 +844,8 @@ function App() {
     analysisSignature,
     analysis,
     manualOverrides,
-  } : null, [source?.sourceId, sessionPath, settings, projectResolution, exportFormat, audioProcessing, includeTranscript, removeNonVerbal, textConfidence, transcriptionModelId, duplicateMode, analysisSignature, analysis, manualOverrides]);
+    arrangement,
+  } : null, [arrangement, source?.sourceId, sessionPath, settings, projectResolution, exportFormat, audioProcessing, includeTranscript, removeNonVerbal, textConfidence, transcriptionModelId, duplicateMode, analysisSignature, analysis, manualOverrides]);
 
   useEffect(() => {
     if (booting || !sessionPayload) return undefined;
@@ -893,7 +970,7 @@ function App() {
   const exportProject = async () => {
     if (!source || operationBusy || !analysisCurrent) return;
     setBusy(true);
-    try { const result = await window.roughcut.exportProject({ sourceId: source.sourceId, ...analysisInput, analysisSignature, projectResolution, exportFormat, audioProcessing, analysis, automaticRemovals: analysis.automaticRemovals, manualOverrides }); if (result) setStatus({ tone: "success", text: result.rendered ? t(audioProject ? "renderedAudio" : "rendered", { name: result.path.split(/[\\/]/).at(-1), duration: clockTime(result.durationSeconds) }) : t("exported", { label: result.label, ranges: result.keptRanges, note: result.importNote }) }); }
+    try { const result = await window.roughcut.exportProject({ sourceId: source.sourceId, ...analysisInput, analysisSignature, projectResolution, exportFormat, audioProcessing, analysis, automaticRemovals: analysis.automaticRemovals, manualOverrides, arrangement }); if (result) setStatus({ tone: "success", text: result.rendered ? t(audioProject ? "renderedAudio" : "rendered", { name: result.path.split(/[\\/]/).at(-1), duration: clockTime(result.durationSeconds) }) : t("exported", { label: result.label, ranges: result.keptRanges, note: result.importNote }) }); }
     catch (error) { const cancelled = /cancelled|abort/i.test(error.message); setStatus({ tone: cancelled ? "idle" : "error", text: cancelled ? t("renderCancelled") : error.message }); }
     finally { setBusy(false); setOperation(null); }
   };
@@ -1128,8 +1205,8 @@ function App() {
         {inspector}
 
         <section className="timeline-panel panel"><div className="timeline-toolbar"><div><strong>{t("timeline")}</strong><Segmented label={t("timelineView")} value={timelineView} onChange={chooseTimelineView} options={[{ value: "source", label: t("viewSource") }, { value: "edited", label: t("viewEdited") }]}/></div>
-          {analysisSignature ? <div className="toolbar-result"><span>{t("finalLength")}</span><strong>{clockTime(media.duration - removed)}</strong><small>{t("ofOriginal", { total: clockTime(media.duration), percent: Math.round(removed / media.duration * 100) })}</small></div> : <div/>}<div className="edit-tools"><ToolButton onClick={undo} disabled={!past.length} title={t("undo")}>↶</ToolButton><ToolButton onClick={redo} disabled={!future.length} title={t("redo")}>↷</ToolButton><label className="zoom-control">− <input aria-label={t("zoom")} type="range" min="0.5" max="20" step="0.5" value={zoom} onChange={(e) => setZoom(Number(e.target.value))}/> +</label></div></div>
-          <Timeline key={timelineView} audio={audioProject} collapsed={timelineView === "edited"} media={media} waveform={currentWaveform} keeps={keepSeconds} decisions={silenceDecisions} textCandidates={textDecisions} manualOverrides={manualOverrides} selection={selection} onSelect={selectDecision} onCreateRemove={(start, end) => createOverride("remove", start, end)} onSeek={seek} currentTime={currentTime} zoom={zoom}/>
+          {analysisSignature ? <div className="toolbar-result"><span>{t("finalLength")}</span><strong>{clockTime(media.duration - removed)}</strong><small>{t("ofOriginal", { total: clockTime(media.duration), percent: Math.round(removed / media.duration * 100) })}</small></div> : <div/>}<div className="edit-tools">{arranged && <ToolButton className="reset-order" onClick={() => replaceArrangement(null)} title={t("resetOrderHint")}>{t("resetOrder")}</ToolButton>}<ToolButton onClick={undo} disabled={!past.length} title={t("undo")}>↶</ToolButton><ToolButton onClick={redo} disabled={!future.length} title={t("redo")}>↷</ToolButton><label className="zoom-control">− <input aria-label={t("zoom")} type="range" min="0.5" max="20" step="0.5" value={zoom} onChange={(e) => setZoom(Number(e.target.value))}/> +</label></div></div>
+          <Timeline key={timelineView} audio={audioProject} collapsed={timelineView === "edited"} media={media} waveform={currentWaveform} keeps={keepSeconds} decisions={silenceDecisions} textCandidates={textDecisions} manualOverrides={manualOverrides} selection={selection} onSelect={selectDecision} onCreateRemove={(start, end) => createOverride("remove", start, end)} onMoveClip={moveEditedClip} onSeek={seek} currentTime={currentTime} zoom={zoom}/>
           <div className="selection-bar">{selectedManual ? <><span>{t("manualEdit")}</span><output>{timecode(selectedManual.start, media.frameRate)} — {timecode(selectedManual.end, media.frameRate)}</output><button className={selectedManual.action === "remove" ? "active remove" : ""} onClick={() => setSelectedAction("remove")}>{t("remove")} <kbd>R</kbd></button><button className={selectedManual.action === "keep" ? "active keep" : ""} onClick={() => setSelectedAction("keep")}>{t("keep")} <kbd>K</kbd></button><button onClick={clearSelectedOverride}>{t("clear")} <kbd>⌫</kbd></button></> : selection ? <><span>{candidateLabel(selection.reason)}</span><output>{timecode(selection.start, media.frameRate)} — {timecode(selection.end, media.frameRate)}</output>{selection.applied ? <><button className="keep" onClick={() => createOverride("keep", selection.start, selection.end, selection.key)}>{t("keepRegion")}</button><button onClick={useAutomaticDecision}>{t("useSuggestion")}</button></> : <button className="remove" disabled={selection.canApply === false} title={selection.canApply === false ? t("noTiming") : undefined} onClick={() => createOverride("remove", selection.start, selection.end, selection.key)}>{selection.reason === "non-verbal" ? t("removeSound") : selection.requiresFactConfirmation ? t("confirmFact") : selection.requiresQualityConfirmation ? t("confirmTake") : t("removeTake")}</button>}</> : <span className="selection-hint">{timelineView === "edited" ? t("editedHint") : t("selectionHint")}</span>}</div>
         </section>
       </div>}

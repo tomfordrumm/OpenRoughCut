@@ -769,3 +769,23 @@ input[type="range"] { min-height: 14px; }
 .source-actions button:disabled { opacity: .35; cursor: default; }
 .source-note { margin: 10px 0 0; padding: 8px 10px; border-left: 2px solid var(--keep); background: #121a18; color: #a9cfc7; font-size: 11px; line-height: 1.5; }
 .source-note.error { border-left-color: var(--signal); background: #1d1411; color: #f3b39c; }
+.crash-screen { width: min(620px, calc(100vw - 32px)); display: grid; gap: 14px; padding: 26px 24px; border: 1px solid #5a2a22; background: #111413; box-shadow: 0 28px 100px rgba(0,0,0,.55); }
+.crash-screen .eyebrow { margin: 0; color: var(--signal); font-size: 10px; letter-spacing: .14em; }
+.crash-screen h1 { margin: 0; color: #e5e5dc; font: 600 34px/1 "Avenir Next Condensed", "Helvetica Neue", sans-serif; }
+.crash-screen > p:not(.eyebrow) { margin: 0; color: #919691; font-size: 13px; line-height: 1.6; }
+.crash-screen code { display: block; padding: 10px 12px; border: 1px solid #2c312e; background: #0b0d0d; color: #ffad99; font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.crash-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.crash-actions button { min-height: 40px; padding: 0 15px; border: 1px solid #454a46; background: #171a19; color: #d2d4cd; cursor: pointer; font-size: 12px; }
+.crash-actions button.primary { border-color: var(--signal); background: var(--signal); color: #111; font-weight: 700; }
+
+/* Magnetic edited timeline: every kept part is a clip that can be dragged. */
+.timeline-canvas.collapsed .edited-clip { cursor: grab; border-radius: 3px; border: 1px solid rgba(118,212,196,.35); background: rgba(118,212,196,.1); transition: transform .12s ease; }
+.timeline-canvas.collapsed .edited-clip:hover { border-color: rgba(118,212,196,.7); }
+.timeline-canvas.collapsed .edited-clip.has-join { border-left: 2px solid var(--signal); }
+.timeline-canvas.collapsed .edited-clip.moved { border-left: 2px solid var(--text-cut); }
+.timeline-canvas.collapsed .edited-clip.dragging { cursor: grabbing; z-index: 9; transition: none; opacity: .85; box-shadow: 0 8px 22px rgba(0,0,0,.55); border-color: #f1eee4; }
+.timeline-canvas.moving { cursor: grabbing; }
+.drop-marker { position: absolute; z-index: 10; top: 28px; bottom: 2px; width: 2px; margin-left: -1px; background: var(--signal); box-shadow: 0 0 0 3px rgba(241,90,41,.25); pointer-events: none; }
+.tool-button.reset-order { border-color: rgba(183,132,247,.6); color: #d6bdfa; }
+.timeline-canvas.collapsed .edited-clip .waveform-canvas { left: 3px; right: 3px; width: calc(100% - 6px); }
+.timeline-canvas.collapsed .edited-clip + .edited-clip { box-shadow: inset 3px 0 0 #0b0d0d; }

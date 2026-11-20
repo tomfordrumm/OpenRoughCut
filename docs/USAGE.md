@@ -122,6 +122,19 @@ export menu then offers MP3, M4A or WAV and the voice presets.
 and keeps its project file; the original part keeps its exact timing, so edits
 made so far stay in place, and pauses are found again.
 
+### Rearranging clips
+
+In the timeline's **Result** view every kept part is a clip. Drag a clip to
+move it; the others close up around it, so there are never gaps. Edited
+preview and every export (timelines, MP4, audio files) follow the new order;
+**Original order** puts the clips back. Hold ⌥ and drag to mark a range to
+cut in this view.
+
+The order is saved in the project as source ranges split halfway through the
+pauses around a moved clip, so re-analysing (which moves cut edges a little)
+or recording more keeps moved clips whole; new material is added at the end.
+The **By text** view keeps the recording's own order.
+
 ### Adding to a video project
 
 The inspector of a video project offers two actions. Both write a new file next

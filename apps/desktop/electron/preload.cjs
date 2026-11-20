@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("roughcut", {
   installDependencies: (request) => ipcRenderer.invoke("runtime:install", request),
   cancelOperation: () => ipcRenderer.invoke("operation:cancel"),
   showLogs: () => ipcRenderer.invoke("diagnostics:show-logs"),
+  reportError: (report) => ipcRenderer.invoke("diagnostics:renderer-error", report),
   chooseVideo: (request) => ipcRenderer.invoke("video:choose", request),
   appendAudioFile: (request) => ipcRenderer.invoke("source:append-file", request),
   appendVideoFile: (request) => ipcRenderer.invoke("source:append-video", request),

@@ -26,6 +26,8 @@ Adobe Premiere Pro, or DaVinci Resolve. Analysis runs on your computer.
 - **Play the rough cut.** Edited preview skips removed ranges. Save a
   `.roughcut` project to continue editing later.
 - **Export.** Send an editable timeline to your editor, or render an H.264 MP4.
+- **Rearrange clips.** In the result view, drag clips into a new order; they
+  stay joined end to end, like a magnetic timeline.
 - **Combine sources.** Add more video to the end of a project, or replace the
   camera's sound with a separate recorder's, synced automatically.
 - **Record a podcast.** In **Audio** mode, record a solo episode take by take.

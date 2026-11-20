@@ -62,8 +62,8 @@ export async function analyzeSource({ sourcePath, media, request, runtime, signa
  * Build the final plan from a saved analysis plus manual overrides and export
  * it. `analysis` is the sanitized renderer analysis; overrides are in seconds.
  */
-export async function exportSource({ sourcePath, media, analysis, manualOverrides = [], keepPause, exportFormat, projectResolution, audioProcessing, outputPath, runtime, signal, onProgress, pipeline = core, dependencies }) {
-  const plan = pipeline.buildPlan({ ...analysis, media, settings: { keepPause } }, manualOverrides);
+export async function exportSource({ sourcePath, media, analysis, manualOverrides = [], arrangement = null, keepPause, exportFormat, projectResolution, audioProcessing, outputPath, runtime, signal, onProgress, pipeline = core, dependencies }) {
+  const plan = pipeline.buildPlan({ ...analysis, media, settings: { keepPause } }, manualOverrides, { arrangement });
   const result = await pipeline.exportPlan(plan, {
     format: exportFormat, inputPath: sourcePath, outputPath, media, projectResolution, audioProcessing, signal, onProgress, dependencies, tools: toolsFrom(runtime),
   });

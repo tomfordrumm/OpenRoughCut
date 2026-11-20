@@ -11,8 +11,10 @@ import { previewKeyframeOptions } from "../src/playback.js";
 import { reconcileProxyMetadata } from "../src/proxy-metadata.js";
 import { inspectRuntimeDependencies, installMissingDependencies } from "../src/runtime-dependencies.js";
 import { createRecorderStore } from "../src/recording.js";
+import { createRendererErrorFilter, rendererErrorRecord } from "../src/renderer-errors.js";
 import { computeWaveform } from "../src/waveform.js";
 import { LAST_TAKE_DUPLICATE_MODE, savedDuplicateMode } from "#core/duplicate-modes.js";
+import { isNaturalOrder, normalizeArrangement } from "#core/arrangement.js";
 import { findAudioOffset } from "#core/audio-sync.js";
 import { joinVideos, replaceAudio } from "#core/combine-sources.js";
 import { isAudioOnly, probeMedia } from "#core/media.js";
@@ -38,6 +40,12 @@ const VIDEO_EXTENSIONS = ["mov", "mp4", "m4v", "mkv", "webm"];
 const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "webm"];
 let activeOperation = null;
 let recorder = null;
+const shouldLogRendererError = createRendererErrorFilter();
+
+function logRendererError(report) {
+  const record = rendererErrorRecord(report);
+  if (shouldLogRendererError(record)) appLogger.error("renderer.error", record.message, record);
+}
 let runtimeStatus = null;
 let selectedTranscriptionModelId = DEFAULT_TRANSCRIPTION_MODEL_ID;
 let recoveryWrite = Promise.resolve();
@@ -379,6 +387,14 @@ function sanitizedManualOverrides(value, duration) {
   }).filter((range) => range.end > range.start);
 }
 
+// The playing order; null when it is the recording's own order.
+function sanitizedArrangement(value, duration) {
+  if (!Array.isArray(value) || !value.length) return null;
+  if (value.length > 10_000) throw new Error("The clip order is invalid.");
+  const blocks = normalizeArrangement(value.map((block) => ({ start: Number(block?.start), end: Number(block?.end) })), duration);
+  return isNaturalOrder(blocks, duration) ? null : blocks;
+}
+
 function sanitizeText(value, maximum = 2_000) {
   return typeof value === "string" ? value.slice(0, maximum) : "";
 }
@@ -533,6 +549,7 @@ function sessionDocument(session, source, sessionPath = null) {
   const { textConfidence, transcriptionModelId, duplicateMode } = assertAnalysisOptions(session);
   const analysis = sanitizedAnalysis(session.analysis, source.media);
   const manualOverrides = sanitizedManualOverrides(session.manualOverrides ?? [], source.media.duration);
+  const arrangement = sanitizedArrangement(session.arrangement, source.media.duration);
   const analysisSignature = analysisIsCurrent(session.analysisSignature, { settings, includeTranscript, removeNonVerbal, textConfidence, transcriptionModelId, duplicateMode })
     ? session.analysisSignature
     : null;
@@ -553,6 +570,7 @@ function sessionDocument(session, source, sessionPath = null) {
     analysisSignature,
     analysis,
     manualOverrides,
+    arrangement,
   };
 }
 
@@ -579,6 +597,7 @@ async function loadSessionFile(filePath, { recovery = false } = {}) {
   const audioProcessing = normalizeAudioProcessing(session.audioProcessing);
   const analysis = sanitizedAnalysis(session.analysis, media);
   const manualOverrides = sanitizedManualOverrides(session.manualOverrides ?? [], media.duration);
+  const arrangement = sanitizedArrangement(session.arrangement, media.duration);
   const includeTranscript = session.version === 1 ? Boolean(analysis.transcript) : session.includeTranscript === true;
   const removeNonVerbal = session.removeNonVerbal === true;
   const { textConfidence, transcriptionModelId, duplicateMode } = assertAnalysisOptions({
@@ -604,6 +623,7 @@ async function loadSessionFile(filePath, { recovery = false } = {}) {
     analysisSignature,
     analysis,
     manualOverrides,
+    arrangement,
     ...resultForSource(session.sourcePath, media, { sessionPath: storedSessionPath }),
     sessionPath: storedSessionPath,
     recovered: recovery,
@@ -652,6 +672,11 @@ function registerIpc() {
   }));
 
   handle("operation:cancel", (event) => cancelOperation(event));
+
+  handle("diagnostics:renderer-error", async (_event, report) => {
+    logRendererError(report);
+    return { logged: true };
+  });
 
   handle("diagnostics:show-logs", async () => {
     if (!appLogger.filePath) throw new Error("The diagnostic log is not available yet.");
@@ -821,6 +846,7 @@ function registerIpc() {
         media,
         analysis,
         manualOverrides,
+        arrangement: sanitizedArrangement(request.arrangement, media.duration),
         keepPause: settings.keepPause,
         exportFormat,
         projectResolution,
@@ -996,6 +1022,14 @@ async function createWindow() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("preload-error", (_event, preloadPath, error) => appLogger.error("renderer.preload.failed", error, { preloadPath }));
+  // Errors printed to the renderer console, including uncaught ones from
+  // timers and effects. Electron passes an event object; older versions
+  // passed (event, level, message, line, source).
+  window.webContents.on("console-message", (event, legacyLevel, legacyMessage, legacyLine, legacySource) => {
+    const level = event?.level ?? legacyLevel;
+    if (level !== "error" && level !== 3) return;
+    logRendererError({ kind: "console", message: event?.message ?? legacyMessage, line: event?.lineNumber ?? legacyLine, source: event?.sourceUrl ?? legacySource });
+  });
   window.webContents.on("render-process-gone", (_event, details) => appLogger.error("renderer.process.gone", new Error(details.reason), details));
   window.webContents.on("will-navigate", (event, url) => {
     if (url !== entryUrl) event.preventDefault();
