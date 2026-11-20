@@ -92,6 +92,9 @@ export function createMockBridge(mode) {
     installDependencies: async () => readyRuntime,
     cancelOperation: noOperation,
     showLogs: async () => ({ path: "/tmp/OpenRoughCut/logs/openroughcut.log" }),
+    appendVideoFile: async () => { for (const percent of [0, 40, 80]) { emit({ operation: "join", phase: "running", percent, message: "Joining" }); await wait(300); } activeMedia = { ...media, duration: activeMedia.duration + 300 }; return { ...recovered, sourceId: `mock-video-${Date.now()}`, name: "interview_master_4k + part 2.mov", media: activeMedia, continued: true, join: { mode: "copy", reason: null } }; },
+    syncRecorderAudio: async () => { for (const percent of [0, 35, 70, 90]) { emit({ operation: "sync", phase: "running", percent, message: "Syncing" }); await wait(300); } return { ...recovered, sourceId: `mock-video-${Date.now()}`, name: "interview_master_4k + ZOOM0001.mov", media: activeMedia, continued: true, sync: { offset: -1.345, drift: -0.0002, confidence: "high", audioName: "ZOOM0001.WAV" } }; },
+    appendAudioFile: async () => { await wait(400); activeMedia = { ...audioMedia, duration: activeMedia.duration + 60 }; return { ...audioSource, sourceId: `mock-audio-${Date.now()}`, name: "Recording + file.flac", media: activeMedia, sessionPath: null, continued: true }; },
     chooseVideo: async (request) => { const next = request?.kind === "audio" ? audioSource : recovered; activeMedia = next?.media ?? media; return next; },
     recording: {
       permission: async () => ({ granted: true, status: "granted" }),
@@ -102,7 +105,11 @@ export function createMockBridge(mode) {
       stopTake: async ({ takeId }) => ({ takeId, bytes: 4096, url: null }),
       discardTake: async () => ({ discarded: true }),
       close: async () => ({ closed: true }),
-      finish: async () => { emit({ operation: "recording", phase: "running", message: "Joining takes…" }); await wait(600); activeMedia = audioMedia; return audioSource; },
+      finish: async (request) => {
+        emit({ operation: "recording", phase: "running", message: "Joining takes…" }); await wait(600);
+        if (request?.continueSourceId) { activeMedia = { ...audioMedia, duration: activeMedia.duration + 120 }; return { ...audioSource, sourceId: `mock-audio-${Date.now()}`, name: "Recording 2026-11-20 14-05-33 + 2026-11-20 15-10-02.flac", media: activeMedia, sessionPath: null, continued: true }; }
+        activeMedia = audioMedia; return audioSource;
+      },
     },
     preparePreview: async () => ({ previewUrl: null, cached: true }),
     listProxies: async () => ({ cacheLocation: "/Users/demo/Library/Caches/OpenRoughCut", totalSize: 0, proxies: [] }),

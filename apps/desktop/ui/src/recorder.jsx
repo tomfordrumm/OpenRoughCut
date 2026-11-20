@@ -72,7 +72,7 @@ function useLevelMeter(stream, meterRef, { onClip, onZone } = {}) {
  * Record a solo podcast as a series of takes. Each take is streamed to disk by
  * the main process; Finish joins them into one recording and opens it.
  */
-export default function Recorder({ onCancel, onFinished, onShowLogs }) {
+export default function Recorder({ onCancel, onFinished, onShowLogs, continueSourceId = null, continueName = null }) {
   const bridge = window.roughcut.recording;
   const [permission, setPermission] = useState("checking");
   const [devices, setDevices] = useState([]);
@@ -225,7 +225,7 @@ export default function Recorder({ onCancel, onFinished, onShowLogs }) {
     audioRef.current?.pause(); setPlayingTake(null);
     setFinishing(true); setError(null);
     try {
-      const source = await bridge.finish({ recordingId: recordingIdRef.current, takeIds: takes.map((take) => take.id) });
+      const source = await bridge.finish({ recordingId: recordingIdRef.current, takeIds: takes.map((take) => take.id), ...(continueSourceId ? { continueSourceId } : {}) });
       recordingIdRef.current = null;
       onFinished(source);
     } catch (finishError) {
@@ -269,8 +269,9 @@ export default function Recorder({ onCancel, onFinished, onShowLogs }) {
   const chooseDevice = (id) => { storeDevice(id); setDeviceId(id); };
   const zoneHint = { hot: t("recLevelHot"), good: t("recLevelGood"), low: t("recLevelLow"), quiet: t("recLevelQuiet") };
 
-  if (permission === "checking") return <section className="recorder"><div className="recorder-card"><span className="spinner large"/></div></section>;
-  if (permission !== "granted") return <section className="recorder"><div className="recorder-card recorder-blocked">
+  const shell = continueSourceId ? "recorder recorder-overlay" : "recorder";
+  if (permission === "checking") return <section className={shell}><div className="recorder-card"><span className="spinner large"/></div></section>;
+  if (permission !== "granted") return <section className={shell}><div className="recorder-card recorder-blocked">
     <p className="eyebrow">{t("recEyebrow")}</p>
     <h1>{t("recBlockedTitle")}</h1>
     <p>{t("recBlockedBody")}</p>
@@ -278,10 +279,10 @@ export default function Recorder({ onCancel, onFinished, onShowLogs }) {
     <div className="recorder-actions"><button className="secondary" onClick={onCancel}>{t("back")}</button><button className="primary" onClick={() => bridge.openSettings()}>{t("recOpenSettings")}</button></div>
   </div></section>;
 
-  return <section className="recorder">
+  return <section className={shell} role={continueSourceId ? "dialog" : undefined} aria-modal={continueSourceId ? "true" : undefined}>
     <div className="recorder-card">
       <header className="recorder-head">
-        <div><p className="eyebrow">{t("recEyebrow")}</p><h1>{t("recTitle")}</h1></div>
+        <div><p className="eyebrow">{continueSourceId ? t("recContinueEyebrow") : t("recEyebrow")}</p><h1>{continueSourceId ? t("recContinueTitle") : t("recTitle")}</h1>{continueName && <small className="recorder-continue">{t("recContinueHint", { name: continueName })}</small>}</div>
         <button className="recorder-close" onClick={leave} disabled={busy} aria-label={t("back")}>×</button>
       </header>
 
@@ -326,7 +327,7 @@ export default function Recorder({ onCancel, onFinished, onShowLogs }) {
 
       <footer className="recorder-footer">
         <small>{t("recFooter")}</small>
-        <button className="primary" onClick={finish} disabled={!takes.length || busy}>{finishing ? <><span className="spinner"/> {t("recJoining")}</> : t("recFinish", { count: takes.length })}</button>
+        <button className="primary" onClick={finish} disabled={!takes.length || busy}>{finishing ? <><span className="spinner"/> {t("recJoining")}</> : continueSourceId ? t("recContinueFinish", { count: takes.length }) : t("recFinish", { count: takes.length })}</button>
       </footer>
     </div>
   </section>;

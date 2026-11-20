@@ -169,7 +169,7 @@ function ExportMenu({ value, disabled, onChange, media, resolution, onResolution
   </div>;
 }
 
-function ProjectMenu({ source, autosaveState, runtime, saving, setupBusy, operationBusy, onNew, onRecord, onOpen, onSave, onClose, onSetup, onLogs, onStorage, onLocale }) {
+function ProjectMenu({ source, audioProject, autosaveState, runtime, saving, setupBusy, operationBusy, onNew, onRecord, onAppendFile, onAppendVideo, onSyncAudio, onOpen, onSave, onClose, onSetup, onLogs, onStorage, onLocale }) {
   const [open, setOpen] = useDropdown();
   const pick = (action) => () => { setOpen(false); action(); };
   const preference = localePreference();
@@ -193,6 +193,8 @@ function ProjectMenu({ source, autosaveState, runtime, saving, setupBusy, operat
       {item(`${t("openProject")}…`, onOpen, { shortcut: "⌘O", disabled: operationBusy, icon: "↥" })}
       {item(saving ? t("saving") : t("saveProject"), onSave, { shortcut: "⌘S", disabled: !source || operationBusy, icon: "⤓" })}
       {item(t("closeProject"), onClose, { disabled: !source || operationBusy, icon: "×" })}
+      {audioProject && <><hr/>{item(`${t("appendFile")}…`, onAppendFile, { disabled: operationBusy, icon: "⇥" })}</>}
+      {source && !audioProject && <><hr/>{item(`${t("appendVideo")}…`, onAppendVideo, { disabled: operationBusy, icon: "⇥" })}{item(`${t("syncAudio")}…`, onSyncAudio, { disabled: operationBusy, icon: "♪" })}</>}
       <hr/>
       {item(t("setup"), onSetup, { disabled: setupBusy, icon: runtime?.transcriptionReady ? "✓" : "!" })}
       {item(t("storage"), onStorage, { disabled: operationBusy, icon: "▤" })}
@@ -477,6 +479,10 @@ function App() {
   const [workMode, setWorkMode] = useState(() => { try { return window.localStorage.getItem(WORK_MODE_KEY) === "audio" ? "audio" : "video"; } catch { return "video"; } });
   const chooseWorkMode = (mode) => { setWorkMode(mode); try { window.localStorage.setItem(WORK_MODE_KEY, mode); } catch {} };
   const [recorderOpen, setRecorderOpen] = useState(false);
+  const [continueOpen, setContinueOpen] = useState(false);
+  const [sourceBusy, setSourceBusy] = useState(null);
+  // What the last join or sync did, shown under the source until it changes.
+  const [sourceNote, setSourceNote] = useState(null);
   const [autoAnalyzeId, setAutoAnalyzeId] = useState(null);
   const [includeTranscript, setIncludeTranscript] = useState(true);
   const [removeNonVerbal, setRemoveNonVerbal] = useState(true);
@@ -512,7 +518,7 @@ function App() {
   const chooseTimelineView = (view) => { setTimelineView(view); try { window.localStorage.setItem(TIMELINE_VIEW_KEY, view); } catch {} };
   const media = source?.media;
   const audioProject = isAudioMedia(media);
-  const operationBusy = busy || proxyBusy || setupBusy || saving || closingProject || openingVideo;
+  const operationBusy = busy || Boolean(sourceBusy) || proxyBusy || setupBusy || saving || closingProject || openingVideo;
   const transcriptionReady = Boolean(runtime?.transcriptionReady);
   // Speech options only take effect once the speech model is installed.
   const effectiveTranscript = includeTranscript && transcriptionReady;
@@ -538,6 +544,9 @@ function App() {
     if (update.operation === "analysis" && update.stage) return `${t("stageRunning")[update.stage]}${update.stage === "transcribe" && update.percent != null ? ` ${update.percent}%` : ""}`;
     if (update.operation === "preview" && update.phase === "running" && update.percent != null) return t("buildingProxy", { percent: update.percent });
     if (update.operation === "export" && update.stage === "render" && update.phase === "running") return t("renderingButton", { percent: update.percent ?? 0 });
+    if (update.operation === "join" && update.phase === "running") return t("joiningVideo", { percent: update.percent ?? 0 });
+    if (update.operation === "sync" && update.phase === "running") return t("syncingAudio", { percent: update.percent ?? 0 });
+    if (update.operation === "recording" && update.phase === "running") return t("recJoining");
     return update.message;
   };
   useEffect(() => window.roughcut.onProgress((update) => {
@@ -699,7 +708,7 @@ function App() {
   };
   const installSource = useCallback((next, loaded = null) => {
     videoRef.current?.pause();
-    setSource({ ...next, previewUrl: null }); setAnalysis(loaded?.analysis ?? EMPTY_ANALYSIS); setManualOverrides(loaded?.manualOverrides ?? []);
+    setSource({ ...next, previewUrl: null }); setSourceNote(null); setAnalysis(loaded?.analysis ?? EMPTY_ANALYSIS); setManualOverrides(loaded?.manualOverrides ?? []);
     setSessionPath(loaded?.sessionPath ?? null); setAnalysisSignature(loaded?.analysisSignature ?? null);
     setPast([]); setFuture([]); setSelection(null); setCurrentTime(0); setPreview(true); setPlaying(false); setZoom(2); setPreviewError(null); setPlaybackError(null); roughSeekRef.current = false; reviewRef.current = null;
     if (loaded) {
@@ -713,7 +722,7 @@ function App() {
 
   const resetProject = useCallback(() => {
     videoRef.current?.pause();
-    setSource(null); setSessionPath(null); setAnalysis(EMPTY_ANALYSIS); setAnalysisSignature(null); setManualOverrides([]);
+    setSource(null); setSourceNote(null); setSessionPath(null); setAnalysis(EMPTY_ANALYSIS); setAnalysisSignature(null); setManualOverrides([]);
     setPast([]); setFuture([]); setSelection(null); applyDefaults();
     setZoom(2); setCurrentTime(0); setPreview(true); setPlaying(false); setOperation(null); setStorageOpen(false); setPreviewError(null); setPlaybackError(null); roughSeekRef.current = false; reviewRef.current = null;
     setAutosaveState({ tone: "idle", key: "recoveryIdle" });
@@ -854,7 +863,7 @@ function App() {
     return chooseVideo();
   };
   const requestProjectSwitch = (action) => {
-    if (operationBusy || recorderOpen) return;
+    if (operationBusy || recorderOpen || continueOpen) return;
     if (source) setProjectSwitchAction(action);
     else performProjectSwitch(action);
   };
@@ -887,6 +896,43 @@ function App() {
     finally { setBusy(false); setOperation(null); }
   };
   const cancelOperation = async () => { await window.roughcut.cancelOperation(); };
+  // A continued recording replaces the source with a longer one. Edits stay
+  // where they were (the start of the audio is unchanged); pauses are found
+  // again across the whole recording.
+  const continueSource = (next, statusText = t("continueAdded"), tone = "working") => {
+    setContinueOpen(false);
+    playerEls.current.forEach((player) => player?.pause());
+    setSource({ ...next, previewUrl: null });
+    if (next.sessionPath !== undefined) setSessionPath(next.sessionPath);
+    setAnalysisSignature(null); setSelection(null); setPreviewError(null); setPlaybackError(null); setCurrentTime(0); setPlaying(false);
+    roughSeekRef.current = false; reviewRef.current = null;
+    buildPreview(next);
+    setAutoAnalyzeId(next.sourceId);
+    setStatus({ tone, text: statusText });
+  };
+  // Replace the source with a longer or re-synced one built by the main process.
+  const changeSource = async (kind, call, describe) => {
+    if (!source || operationBusy) return;
+    playerEls.current.forEach((player) => player?.pause());
+    setSourceBusy(kind);
+    try {
+      const next = await call({ sourceId: source.sourceId });
+      if (next) { const [text, tone] = describe(next); continueSource(next, text, tone); setSourceNote({ text, tone }); }
+    } catch (error) {
+      const cancelled = /cancelled|abort/i.test(error.message);
+      setStatus({ tone: cancelled ? "idle" : "error", text: cancelled ? t("sourceChangeCancelled") : error.message });
+    } finally { setSourceBusy(null); setOperation(null); }
+  };
+  const appendFile = () => changeSource("recording", window.roughcut.appendAudioFile, () => [t("continueAdded"), "working"]);
+  const appendVideo = () => changeSource("join", window.roughcut.appendVideoFile, (next) => [next.join?.mode === "encode" ? t("videoAddedEncoded", { reason: t("joinReasons")[next.join.reason] ?? next.join.reason }) : t("videoAdded"), "working"]);
+  const syncAudio = () => changeSource("sync", window.roughcut.syncRecorderAudio, (next) => {
+    const offset = `${next.sync.offset >= 0 ? "+" : "−"}${Math.abs(next.sync.offset).toFixed(3)}`;
+    const drift = next.sync.drift ? t("syncDrift", { ms: Math.round(Math.abs(next.sync.drift) * 3_600_000) }) : "";
+    return next.sync.confidence === "high"
+      ? [t("syncDone", { name: next.sync.audioName, offset, drift }), "working"]
+      : [t("syncUnsure", { name: next.sync.audioName, offset, drift }), "error"];
+  });
+  const openContinue = () => { if (!operationBusy) { playerEls.current.forEach((player) => player?.pause()); setContinueOpen(true); } };
   const finishRecording = (next) => {
     setRecorderOpen(false);
     installSource(next);
@@ -979,7 +1025,12 @@ function App() {
     <div className="inspector-body">
     <div className="source-meta"><strong title={source.name}>{source.name}</strong>{audioProject
       ? <dl><div><dt>{t("sampleRate")}</dt><dd>{(media.audioRate / 1000).toFixed(1)} kHz</dd></div><div><dt>{t("channels")}</dt><dd>{media.audioChannels === 1 ? t("mono") : media.audioChannels === 2 ? t("stereo") : media.audioChannels}</dd></div><div><dt>{t("duration")}</dt><dd>{clockTime(media.duration)}</dd></div></dl>
-      : <dl><div><dt>{t("sourceResolution")}</dt><dd>{media.width}×{media.height}</dd></div><div><dt>{t("frameRate")}</dt><dd>{(media.frameRate.numerator / media.frameRate.denominator).toFixed(2)} fps</dd></div><div><dt>{t("duration")}</dt><dd>{clockTime(media.duration)}</dd></div></dl>}</div>
+      : <dl><div><dt>{t("sourceResolution")}</dt><dd>{media.width}×{media.height}</dd></div><div><dt>{t("frameRate")}</dt><dd>{(media.frameRate.numerator / media.frameRate.denominator).toFixed(2)} fps</dd></div><div><dt>{t("duration")}</dt><dd>{clockTime(media.duration)}</dd></div></dl>}
+      {sourceNote && <p className={`source-note ${sourceNote.tone}`}>{sourceNote.text.replace(/ · (cutting pauses|убираю паузы|заново убираю паузы|cutting pauses again)…$/, "")}</p>}
+      <div className="source-actions">{audioProject
+        ? <button onClick={appendFile} disabled={operationBusy} title={t("appendFileHint")}>＋ {t("appendFileShort")}</button>
+        : <><button onClick={appendVideo} disabled={operationBusy} title={t("appendVideoHint")}>＋ {t("appendVideoShort")}</button><button onClick={syncAudio} disabled={operationBusy} title={t("syncAudioHint")}>♪ {t("syncAudioShort")}</button></>}</div>
+    </div>
     <fieldset className="control-stack" disabled={operationBusy}>
       <div className="control-group"><span className="control-title">{t("pacing")}</span>
         <Segmented label={t("pacing")} value={pacing} onChange={(key) => setSettings({ ...settings, ...PACING_PRESETS[key] })} options={[
@@ -1020,6 +1071,7 @@ function App() {
   return <main className={`app-shell ${textMode ? "review-shell" : ""}`}>
     <header className="topbar">
       <ProjectMenu source={source} autosaveState={autosaveState} runtime={runtime} saving={saving} setupBusy={setupBusy} operationBusy={operationBusy}
+        audioProject={audioProject} onAppendFile={appendFile} onAppendVideo={appendVideo} onSyncAudio={syncAudio}
         onNew={() => requestProjectSwitch("new")} onRecord={() => requestProjectSwitch("record")} onOpen={() => requestProjectSwitch("open")} onSave={saveSession} onClose={() => requestProjectSwitch("close")}
         onSetup={() => setSetupOpen(true)} onLogs={showLogs} onStorage={() => setStorageOpen(true)} onLocale={changeLocale}/>
       {source && runtime?.coreReady && <div className="mode-switch" role="tablist" aria-label={t("editorMode")}>
@@ -1027,6 +1079,7 @@ function App() {
         <button role="tab" aria-selected={!textMode} className={!textMode ? "active" : ""} onClick={() => setEditorMode("timeline")} title={`${t("modeTimeline")} (⌘2)`}><Icon>▤</Icon>{t("modeTimeline")}</button>
       </div>}
       {runtime?.coreReady && source && <div className="top-actions">
+        {audioProject && <ToolButton className="continue-button" onClick={openContinue} disabled={operationBusy} title={t("continueHint")}><i className="rec-dot" aria-hidden="true"/> {t("continueRecording")}</ToolButton>}
         {!analysisCurrent && <button className="export-hint" onClick={analyze} disabled={operationBusy || analysisBlocked}>{analysisStale ? t("exportStale") : t("exportNeedsAnalysis")} ↻</button>}
         <div className="export-group">
           {audioProject
@@ -1059,6 +1112,7 @@ function App() {
           {source.previewUrl && [0, 1].map((index) => <video key={`${source.previewUrl}#${index}`} ref={playerRefs[index]} className={activePlayer === index ? "active" : ""} src={source.previewUrl} preload="auto" onTimeUpdate={onTimeUpdate}
             onPlay={(event) => { if (event.currentTarget === videoRef.current) setPlaying(true); }} onPause={(event) => { if (event.currentTarget === videoRef.current) setPlaying(false); }}
             onLoadedData={() => setPlaybackError(null)} onError={onVideoError} playsInline aria-hidden={activePlayer !== index} />)}
+          {sourceBusy && sourceBusy !== "recording" && <div className="process-overlay"><span className="spinner large"/><strong>{sourceBusy === "sync" ? t("syncingTitle") : t("joiningTitle")}</strong><span>{sourceBusy === "sync" ? t("syncingBody") : t("joiningBody")}</span><div className="progress-track"><i style={{ width: `${operation?.percent ?? 4}%` }}/></div><output>{operation?.percent == null ? t("working") : `${operation.percent}%`}</output><button onClick={cancelOperation}>{t("cancel")}</button></div>}
           {proxyBusy && <div className="process-overlay"><span className="spinner large"/><strong>{t("preparingPlayback")}</strong><span>{operation?.operation === "preview" && operation.percent != null ? t("buildingProxy", { percent: operation.percent }) : t("working")}</span><div className="progress-track"><i style={{ width: `${operation?.percent ?? 8}%` }}/></div><output>{operation?.percent == null ? t("working") : `${operation.percent}%`}</output><button onClick={cancelOperation}>{t("cancel")}</button></div>}
           {!source.previewUrl && !proxyBusy && !previewError && <div className="media-error"><strong>{t("proxyMissing")}</strong><span>{t("proxyMissingBody")}</span><button onClick={() => buildPreview(source)}>{t("rebuildPreview")}</button></div>}
           {previewError && !proxyBusy && <div className="media-error"><strong>{t("previewFailed")}</strong><span>{previewError}</span><button onClick={() => buildPreview(source)}>{t("tryAgain")}</button></div>}
@@ -1077,6 +1131,7 @@ function App() {
           <div className="selection-bar">{selectedManual ? <><span>{t("manualEdit")}</span><output>{timecode(selectedManual.start, media.frameRate)} — {timecode(selectedManual.end, media.frameRate)}</output><button className={selectedManual.action === "remove" ? "active remove" : ""} onClick={() => setSelectedAction("remove")}>{t("remove")} <kbd>R</kbd></button><button className={selectedManual.action === "keep" ? "active keep" : ""} onClick={() => setSelectedAction("keep")}>{t("keep")} <kbd>K</kbd></button><button onClick={clearSelectedOverride}>{t("clear")} <kbd>⌫</kbd></button></> : selection ? <><span>{candidateLabel(selection.reason)}</span><output>{timecode(selection.start, media.frameRate)} — {timecode(selection.end, media.frameRate)}</output>{selection.applied ? <><button className="keep" onClick={() => createOverride("keep", selection.start, selection.end, selection.key)}>{t("keepRegion")}</button><button onClick={useAutomaticDecision}>{t("useSuggestion")}</button></> : <button className="remove" disabled={selection.canApply === false} title={selection.canApply === false ? t("noTiming") : undefined} onClick={() => createOverride("remove", selection.start, selection.end, selection.key)}>{selection.reason === "non-verbal" ? t("removeSound") : selection.requiresFactConfirmation ? t("confirmFact") : selection.requiresQualityConfirmation ? t("confirmTake") : t("removeTake")}</button>}</> : <span className="selection-hint">{timelineView === "edited" ? t("editedHint") : t("selectionHint")}</span>}</div>
         </section>
       </div>}
+    {continueOpen && source && <Recorder continueSourceId={source.sourceId} continueName={source.name} onCancel={() => setContinueOpen(false)} onFinished={continueSource} onShowLogs={showLogs}/>}
     {storageOpen && <StorageManager sourceId={source?.sourceId} onClose={() => setStorageOpen(false)} onDeleted={onProxiesDeleted}/>}
     {setupOpen && runtime?.coreReady && <SetupManager runtime={runtime} transcriptionModelId={transcriptionModelId} installing={setupBusy} operation={operation} error={setupError} onModelChange={chooseTranscriptionModel} onInstall={prepareOpenRoughCut} onCancel={cancelOperation} onClose={() => setSetupOpen(false)} onShowLogs={showLogs}/>}
     {projectSwitchAction && <ProjectSwitchDialog

@@ -758,3 +758,14 @@ input[type="range"] { min-height: 14px; }
 .audio-glyph.playing i:nth-child(5) { animation-delay: -.6s; }
 @keyframes audio-bar { from { transform: scaleY(.35); } to { transform: scaleY(1); } }
 @media (prefers-reduced-motion: reduce) { .audio-glyph.playing i, .take-live .rec-dot { animation: none; } }
+
+.recorder-overlay { position: fixed; inset: 0; z-index: 40; background: rgba(3,5,5,.84); backdrop-filter: blur(8px); -webkit-app-region: no-drag; }
+.recorder-continue { display: block; margin-top: 8px; color: #8c918c; font-size: 11px; line-height: 1.5; }
+.tool-button.continue-button { display: inline-flex; align-items: center; gap: 8px; border-color: #75402f; color: #f3a283; background: #211713; }
+.tool-button.continue-button:hover:not(:disabled) { border-color: var(--signal); background: #2a1a14; }
+.source-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.source-actions button { min-height: 28px; padding: 0 10px; border: 1px solid #343935; background: #151816; color: #b9bcb6; font-size: 10px; letter-spacing: .04em; cursor: pointer; }
+.source-actions button:hover:not(:disabled) { border-color: var(--signal); color: #f3a283; }
+.source-actions button:disabled { opacity: .35; cursor: default; }
+.source-note { margin: 10px 0 0; padding: 8px 10px; border-left: 2px solid var(--keep); background: #121a18; color: #a9cfc7; font-size: 11px; line-height: 1.5; }
+.source-note.error { border-left-color: var(--signal); background: #1d1411; color: #f3b39c; }

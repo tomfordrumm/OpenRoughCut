@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createRecorderStore, extensionForMimeType, joinTakesArguments, recordingStamp } from "../src/recording.js";
+import { continuationName, createRecorderStore, extensionForMimeType, joinTakesArguments, recordingStamp } from "../src/recording.js";
 
 test("recording folders sort by time and take files follow the recorder's container", () => {
   assert.equal(recordingStamp(new Date(2026, 10, 20, 9, 5, 3)), "2026-11-20 09-05-03");
@@ -60,6 +60,38 @@ test("chunks are written to the take file as they arrive; finish joins the kept 
     await assert.rejects(store.append({ takeId: first.takeId, chunk: "not bytes" }), /invalid/);
     store.close({ recordingId });
     await assert.rejects(store.startTake({ recordingId }), /no longer open/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("continuing a recording keeps its timing and names the result after it", async () => {
+  const args = joinTakesArguments(["episode.mp3", "take-01.webm"], "out.flac", { channels: 2, untouched: 1 });
+  const graph = args[args.indexOf("-filter_complex") + 1];
+  assert.match(graph, /\[0:a:0\]aresample=48000,aformat=sample_fmts=s32:channel_layouts=stereo\[t0\]/, "the existing recording gets no fade");
+  assert.match(graph, /\[1:a:0\]aresample=48000,aformat=sample_fmts=s32:channel_layouts=stereo,afade=t=in:d=0\.01\[t1\]/);
+  assert.equal(continuationName("/m/Episode 3.wav", "2026-11-20 15-00-00"), "Episode 3 + 2026-11-20 15-00-00.flac");
+  assert.equal(continuationName("/m/Episode 3 + 2026-11-20 15-00-00.flac", "2026-11-21 09-00-00"), "Episode 3 + 2026-11-21 09-00-00.flac");
+
+  const root = await mkdtemp(path.join(tmpdir(), "orc-continue-"));
+  const calls = [];
+  const store = createRecorderStore({
+    rootDirectory: root,
+    now: () => new Date(2026, 10, 20, 15, 0, 0),
+    runCommand: async (_command, commandArgs) => { calls.push(commandArgs); await writeFile(commandArgs.at(-1), "flac"); return { stdout: "", stderr: "" }; },
+  });
+  try {
+    const { recordingId } = await store.start();
+    const { takeId } = await store.startTake({ recordingId, mimeType: "audio/webm" });
+    await store.append({ takeId, chunk: new Uint8Array([1]) });
+    await store.stopTake({ takeId });
+    const continued = await store.finish({ recordingId, takeIds: [takeId], continueFrom: "/m/Episode.wav", channels: 1 });
+    assert.equal(path.basename(continued.outputPath), "Episode + 2026-11-20 15-00-00.flac");
+    assert.deepEqual(calls[0].filter((_, i) => calls[0][i - 1] === "-i").map((file) => path.basename(file)), ["Episode.wav", "take-01.webm"]);
+    const added = await store.appendFiles({ continueFrom: continued.outputPath, filePaths: ["/m/outro.mp3"], channels: 1 });
+    assert.equal(path.basename(added.outputPath), "Episode + 2026-11-20 15-00-00.flac");
+    assert.match(calls[1][calls[1].indexOf("-filter_complex") + 1], /\[0:a:0\]aresample=48000,aformat=sample_fmts=s32:channel_layouts=mono\[t0\]/);
+    await assert.rejects(store.appendFiles({ continueFrom: "/m/a.wav", filePaths: [] }), /Choose a file/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

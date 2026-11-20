@@ -4,8 +4,8 @@
     {
       "name": "ui-mock",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite", "apps/desktop/ui", "--config", "apps/desktop/vite.config.js", "--host", "127.0.0.1", "--port", "5173"],
-      "port": 5173
+      "runtimeArgs": ["vite", "apps/desktop/ui", "--config", "apps/desktop/vite.config.js", "--host", "127.0.0.1", "--port", "5190"],
+      "port": 5190
     }
   ]
 }

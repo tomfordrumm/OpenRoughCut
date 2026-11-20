@@ -12,6 +12,8 @@ export {
 } from "./pipeline.js";
 export { assertReviewPacket, assertSameSource, buildReviewPacket, DECISIONS_FORMAT, REVIEW_FORMAT, sourceFingerprint } from "./agent-review.js";
 export { DEFAULT_DUPLICATE_MODE, DUPLICATE_MODES, LAST_TAKE_DUPLICATE_MODE } from "./duplicate-modes.js";
+export { findAudioOffset } from "./audio-sync.js";
+export { copyJoinBlocker, joinVideos, replaceAudio } from "./combine-sources.js";
 export { AUDIO_FRAME_RATE, detectSilences, isAudioOnly, probeMedia } from "./media.js";
 export { AUDIO_FORMATS, DEFAULT_AUDIO_PROCESSING, normalizeAudioProcessing, renderAudio, VOICE_PRESETS } from "./render-audio.js";
 export { isStandardResolution, PROJECT_RESOLUTIONS, resolveProjectResolution } from "./resolution.js";

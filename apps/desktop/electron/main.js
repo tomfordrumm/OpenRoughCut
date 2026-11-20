@@ -13,6 +13,8 @@ import { inspectRuntimeDependencies, installMissingDependencies } from "../src/r
 import { createRecorderStore } from "../src/recording.js";
 import { computeWaveform } from "../src/waveform.js";
 import { LAST_TAKE_DUPLICATE_MODE, savedDuplicateMode } from "#core/duplicate-modes.js";
+import { findAudioOffset } from "#core/audio-sync.js";
+import { joinVideos, replaceAudio } from "#core/combine-sources.js";
 import { isAudioOnly, probeMedia } from "#core/media.js";
 import { normalizeAudioProcessing } from "#core/render-audio.js";
 import { run } from "#core/process.js";
@@ -182,6 +184,28 @@ function resultForSource(sourcePath, media, { sessionPath = null } = {}) {
   mediaSources.set(sourceId, { sourcePath, media, mediaToken, sessionPath });
   mediaTokens.set(mediaToken, sourcePath);
   return { sourceId, sourceUrl: `roughcut-media://source/${mediaToken}`, name: path.basename(sourcePath), media };
+}
+
+function videoSourceForId(sourceId) {
+  const source = sourceForId(sourceId);
+  if (isAudioOnly(source.media)) throw new Error("This works in video projects only.");
+  return source;
+}
+
+function audioSourceForId(sourceId) {
+  const source = sourceForId(sourceId);
+  if (!isAudioOnly(source.media)) throw new Error("Only audio projects can be continued.");
+  return source;
+}
+
+// A continued recording takes over the open project: same project file, a new
+// source id for the longer audio.
+function replaceSource(previousId, sourcePath, media) {
+  const previous = sourceForId(previousId);
+  const result = resultForSource(sourcePath, media, { sessionPath: previous.sessionPath });
+  mediaSources.delete(previousId);
+  mediaTokens.delete(previous.mediaToken);
+  return { ...result, sessionPath: previous.sessionPath, continued: true };
 }
 
 function registerMediaPath(filePath) {
@@ -855,17 +879,99 @@ function registerIpc() {
 
   handle("recording:close", async (_event, request) => recorder.close({ recordingId: request?.recordingId }));
 
+  // With `continueSourceId`, the takes are added after an open audio project:
+  // the joined file replaces its source and keeps its project file, so edits
+  // made so far stay at the same times.
   handle("recording:finish", async (event, request) => runOperation(event, "recording", async (signal) => {
     const runtime = await currentRuntimeStatus();
     if (!runtime.ffmpeg.ready || !runtime.ffprobe.ready) throw new Error("FFmpeg is not available. Complete setup before recording.");
+    const continued = request?.continueSourceId ? audioSourceForId(request.continueSourceId) : null;
     sendProgress(event.sender, "recording", "running", "Joining takes…", null);
-    const { outputPath, takes } = await recorder.finish({ recordingId: request?.recordingId, takeIds: request?.takeIds }, { ffmpegCommand: runtime.ffmpeg.command, signal });
+    const { outputPath, takes } = await recorder.finish({
+      recordingId: request?.recordingId,
+      takeIds: request?.takeIds,
+      continueFrom: continued?.sourcePath ?? null,
+      channels: continued?.media.audioChannels ?? 1,
+    }, { ffmpegCommand: runtime.ffmpeg.command, signal });
     const media = await probeSelectedVideo(outputPath, runtime.ffprobe.command);
-    appLogger.info("recording.finished", { outputPath, takes, duration: media.duration });
+    appLogger.info("recording.finished", { outputPath, takes, duration: media.duration, continued: Boolean(continued) });
     recorder.close({ recordingId: request.recordingId });
     sendProgress(event.sender, "recording", "done", "Recording ready", 100);
-    return resultForSource(outputPath, media);
+    return continued ? replaceSource(request.continueSourceId, outputPath, media) : resultForSource(outputPath, media);
   }));
+
+  // Another recording at the end of a video project, joined into one file.
+  handle("source:append-video", async (event, request) => {
+    const current = videoSourceForId(request?.sourceId);
+    const selected = await dialog.showOpenDialog({ title: "Add video to the end", properties: ["openFile", "multiSelections"], filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] });
+    if (selected.canceled || !selected.filePaths.length) return null;
+    return runOperation(event, "join", async (signal) => {
+      const runtime = await currentRuntimeStatus();
+      if (!runtime.ffmpeg.ready || !runtime.ffprobe.ready) throw new Error("FFmpeg is not available. Complete setup before adding video.");
+      const medias = [];
+      for (const filePath of selected.filePaths) {
+        const media = await probeSelectedVideo(filePath, runtime.ffprobe.command);
+        if (isAudioOnly(media)) throw new Error(`${path.basename(filePath)} has no video.`);
+        medias.push(media);
+      }
+      sendProgress(event.sender, "join", "running", "Joining videos · 0%", 0);
+      const joined = await joinVideos([current.sourcePath, ...selected.filePaths], [current.media, ...medias], {
+        ffmpegCommand: runtime.ffmpeg.command, signal,
+        onProgress: ({ percent }) => sendProgress(event.sender, "join", "running", `Joining videos · ${percent}%`, percent),
+      });
+      const media = await probeSelectedVideo(joined.outputPath, runtime.ffprobe.command);
+      appLogger.info("source.video-appended", { outputPath: joined.outputPath, mode: joined.mode, reason: joined.reason, duration: media.duration });
+      sendProgress(event.sender, "join", "done", "Video added", 100);
+      return { ...replaceSource(request.sourceId, joined.outputPath, media), join: { mode: joined.mode, reason: joined.reason } };
+    });
+  });
+
+  // Sound from a separate recorder, lined up with the camera's sound and
+  // placed under the picture.
+  handle("source:sync-audio", async (event, request) => {
+    const current = videoSourceForId(request?.sourceId);
+    const selected = await dialog.showOpenDialog({ title: "Choose the recorder's audio", properties: ["openFile"], filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }] });
+    if (selected.canceled || !selected.filePaths[0]) return null;
+    const audioPath = selected.filePaths[0];
+    return runOperation(event, "sync", async (signal) => {
+      const runtime = await currentRuntimeStatus();
+      if (!runtime.ffmpeg.ready || !runtime.ffprobe.ready) throw new Error("FFmpeg is not available. Complete setup before syncing sound.");
+      const audioMedia = await probeSelectedVideo(audioPath, runtime.ffprobe.command);
+      sendProgress(event.sender, "sync", "running", "Matching the recorder to the camera · 0%", 0);
+      const sync = await findAudioOffset(current.sourcePath, audioPath, {
+        videoDuration: current.media.duration, audioDuration: audioMedia.duration, ffmpegCommand: runtime.ffmpeg.command, signal,
+        onProgress: ({ percent }) => sendProgress(event.sender, "sync", "running", `Matching the recorder to the camera · ${Math.round(percent * 0.7)}%`, Math.round(percent * 0.7)),
+      });
+      appLogger.info("source.audio-synced", { audioPath, offset: sync.offset, drift: sync.drift, confidence: sync.confidence, score: sync.score });
+      const { outputPath } = await replaceAudio(current.sourcePath, audioPath, {
+        videoMedia: current.media, audioMedia, sync, ffmpegCommand: runtime.ffmpeg.command, signal,
+        onProgress: ({ percent }) => sendProgress(event.sender, "sync", "running", `Placing the recorder's sound · ${70 + Math.round(percent * 0.3)}%`, 70 + Math.round(percent * 0.3)),
+      });
+      const media = await probeSelectedVideo(outputPath, runtime.ffprobe.command);
+      sendProgress(event.sender, "sync", "done", "Sound synced", 100);
+      return { ...replaceSource(request.sourceId, outputPath, media), sync: { offset: sync.offset, drift: sync.drift, confidence: sync.confidence, audioName: path.basename(audioPath) } };
+    });
+  });
+
+  handle("source:append-file", async (event, request) => {
+    const continued = audioSourceForId(request?.sourceId);
+    const selected = await dialog.showOpenDialog({ title: "Add audio to the end", properties: ["openFile", "multiSelections"], filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }] });
+    if (selected.canceled || !selected.filePaths.length) return null;
+    return runOperation(event, "recording", async (signal) => {
+      const runtime = await currentRuntimeStatus();
+      if (!runtime.ffmpeg.ready || !runtime.ffprobe.ready) throw new Error("FFmpeg is not available. Complete setup before adding audio.");
+      for (const filePath of selected.filePaths) {
+        const media = await probeSelectedVideo(filePath, runtime.ffprobe.command);
+        if (!media.audioChannels) throw new Error(`${path.basename(filePath)} has no audio.`);
+      }
+      sendProgress(event.sender, "recording", "running", "Adding audio…", null);
+      const { outputPath } = await recorder.appendFiles({ continueFrom: continued.sourcePath, filePaths: selected.filePaths, channels: continued.media.audioChannels }, { ffmpegCommand: runtime.ffmpeg.command, signal });
+      const media = await probeSelectedVideo(outputPath, runtime.ffprobe.command);
+      appLogger.info("source.appended", { outputPath, files: selected.filePaths.length, duration: media.duration });
+      sendProgress(event.sender, "recording", "done", "Audio added", 100);
+      return replaceSource(request.sourceId, outputPath, media);
+    });
+  });
 }
 
 async function createWindow() {

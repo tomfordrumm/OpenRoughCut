@@ -69,7 +69,7 @@ export function displayDimensions(video) {
 export async function probeMedia(inputPath, { signal, ffprobeCommand = "ffprobe" } = {}) {
   const { stdout } = await run(ffprobeCommand, [
     "-v", "error",
-    "-show_entries", "format=duration,format_name:format_tags=timecode:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout:stream_tags=timecode,rotate:stream_disposition=attached_pic:stream_side_data=rotation",
+    "-show_entries", "format=duration,format_name:format_tags=timecode:stream=index,codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout:stream_tags=timecode,rotate:stream_disposition=attached_pic:stream_side_data=rotation",
     "-of", "json",
     inputPath,
   ], { signal });
@@ -126,6 +126,7 @@ export function mediaFromProbe(data) {
     frameRate,
     ...audioFields,
     videoCodec: typeof video.codec_name === "string" ? video.codec_name : "unknown",
+    videoPixelFormat: typeof video.pix_fmt === "string" ? video.pix_fmt : null,
     sourceTimecode: parsedTimecode?.string ?? "00:00:00:00",
     sourceStartFrame: parsedTimecode?.frame ?? 0,
     sourceTimecodeDisplayFormat: parsedTimecode?.displayFormat ?? "NDF",

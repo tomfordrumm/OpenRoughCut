@@ -29,19 +29,39 @@ export function extensionForMimeType(mimeType) {
   return MIME_EXTENSIONS[base] ?? "webm";
 }
 
-/** FFmpeg arguments that join takes into one mono 48 kHz FLAC. */
-export function joinTakesArguments(takePaths, outputPath) {
+/**
+ * FFmpeg arguments that join files into one 48 kHz FLAC. The first
+ * `untouched` inputs are an existing recording being continued: they keep
+ * their timing exactly (so saved edits still line up) and get no fade.
+ */
+export function joinTakesArguments(takePaths, outputPath, { channels = 1, untouched = 0 } = {}) {
   if (!takePaths.length) throw new Error("Record at least one take first.");
+  const layout = channels > 1 ? "stereo" : "mono";
   const inputs = takePaths.flatMap((takePath) => ["-i", takePath]);
-  const pieces = takePaths.map((_, i) => `[${i}:a:0]aresample=48000,aformat=sample_fmts=s32:channel_layouts=mono,afade=t=in:d=${TAKE_FADE_SECONDS}[t${i}]`);
+  const pieces = takePaths.map((_, i) => `[${i}:a:0]aresample=48000,aformat=sample_fmts=s32:channel_layouts=${layout}${i < untouched ? "" : `,afade=t=in:d=${TAKE_FADE_SECONDS}`}[t${i}]`);
   const graph = takePaths.length === 1
     ? pieces[0].replace(/\[t0\]$/, "[out]")
     : `${pieces.join(";")};${takePaths.map((_, i) => `[t${i}]`).join("")}concat=n=${takePaths.length}:v=0:a=1[out]`;
   return ["-y", "-hide_banner", "-loglevel", "error", "-nostats", ...inputs, "-filter_complex", graph, "-map", "[out]", "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", outputPath];
 }
 
+/** "Episode + 2026-11-20 14-05-33.flac": the source name without earlier continuation stamps. */
+export function continuationName(sourcePath, stamp) {
+  const base = path.parse(sourcePath).name.replace(/( \+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2})+$/, "");
+  return `${base} + ${stamp}.flac`;
+}
+
 export function createRecorderStore({ rootDirectory, now = () => new Date(), runCommand = run } = {}) {
   const recordings = new Map();
+  const joinInto = async (inputs, outputPath, { channels, untouched, ffmpegCommand, signal }) => {
+    const partialPath = `${outputPath}.${randomUUID()}.partial.flac`;
+    try {
+      await runCommand(ffmpegCommand, joinTakesArguments(inputs, partialPath, { channels, untouched }), { signal });
+      await rename(partialPath, outputPath);
+    } finally {
+      await unlink(partialPath).catch(() => {});
+    }
+  };
   const takes = new Map();
 
   const recordingFor = (recordingId) => {
@@ -112,8 +132,11 @@ export function createRecorderStore({ rootDirectory, now = () => new Date(), run
       return { discarded: true };
     },
 
-    /** Join the recording's takes in `takeIds` order into one FLAC. */
-    async finish({ recordingId, takeIds }, { ffmpegCommand = "ffmpeg", signal } = {}) {
+    /**
+     * Join the recording's takes in `takeIds` order into one FLAC. With
+     * `continueFrom` (a source path) the takes are added after that recording.
+     */
+    async finish({ recordingId, takeIds, continueFrom = null, channels = 1 }, { ffmpegCommand = "ffmpeg", signal } = {}) {
       const recording = recordingFor(recordingId);
       const order = Array.isArray(takeIds) ? takeIds : recording.takeIds;
       if (!order.length) throw new Error("Record at least one take first.");
@@ -126,15 +149,21 @@ export function createRecorderStore({ rootDirectory, now = () => new Date(), run
         const info = await stat(take.filePath);
         if (info.size === 0) throw new Error("A take is empty. Delete it and try again.");
       }
-      const outputPath = path.join(recording.directory, `Recording ${recording.stamp}.flac`);
-      const partialPath = `${outputPath}.${randomUUID()}.partial.flac`;
-      try {
-        await runCommand(ffmpegCommand, joinTakesArguments(chosen.map((take) => take.filePath), partialPath), { signal });
-        await rename(partialPath, outputPath);
-      } finally {
-        await unlink(partialPath).catch(() => {});
-      }
+      const outputPath = path.join(recording.directory, continueFrom ? continuationName(continueFrom, recording.stamp) : `Recording ${recording.stamp}.flac`);
+      const inputs = [...(continueFrom ? [continueFrom] : []), ...chosen.map((take) => take.filePath)];
+      await joinInto(inputs, outputPath, { channels, untouched: continueFrom ? 1 : 0, ffmpegCommand, signal });
       return { outputPath, takes: chosen.length };
+    },
+
+    /** Add whole files after `continueFrom` in a new recording folder. */
+    async appendFiles({ continueFrom, filePaths, channels = 1 }, { ffmpegCommand = "ffmpeg", signal } = {}) {
+      if (!filePaths?.length) throw new Error("Choose a file to add.");
+      const stamp = recordingStamp(now());
+      const directory = path.join(rootDirectory, stamp);
+      await mkdir(directory, { recursive: true });
+      const outputPath = path.join(directory, continuationName(continueFrom, stamp));
+      await joinInto([continueFrom, ...filePaths], outputPath, { channels, untouched: 1, ffmpegCommand, signal });
+      return { outputPath };
     },
 
     /** Forget a recording's state; files stay on disk. */

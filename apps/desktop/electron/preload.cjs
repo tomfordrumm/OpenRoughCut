@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld("roughcut", {
   cancelOperation: () => ipcRenderer.invoke("operation:cancel"),
   showLogs: () => ipcRenderer.invoke("diagnostics:show-logs"),
   chooseVideo: (request) => ipcRenderer.invoke("video:choose", request),
+  appendAudioFile: (request) => ipcRenderer.invoke("source:append-file", request),
+  appendVideoFile: (request) => ipcRenderer.invoke("source:append-video", request),
+  syncRecorderAudio: (request) => ipcRenderer.invoke("source:sync-audio", request),
   recording: {
     permission: () => ipcRenderer.invoke("recording:permission"),
     openSettings: () => ipcRenderer.invoke("recording:open-settings"),

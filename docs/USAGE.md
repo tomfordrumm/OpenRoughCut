@@ -117,6 +117,31 @@ records takes from a microphone; each take is written to
 into one FLAC in that folder, opens it as a project and cuts the pauses. The
 export menu then offers MP3, M4A or WAV and the voice presets.
 
+**Record more** in an audio project adds takes after the recording, and
+**Audio at the end** adds files. The joined FLAC replaces the project's source
+and keeps its project file; the original part keeps its exact timing, so edits
+made so far stay in place, and pauses are found again.
+
+### Adding to a video project
+
+The inspector of a video project offers two actions. Both write a new file next
+to the video and make it the project's source; the original part keeps its
+timing, so edits made so far stay in place.
+
+- **Video at the end** joins more recordings after the video. Recordings with
+  the same codec, frame size, frame rate and colour format are joined without
+  re-encoding the picture (MOV with PCM sound, or MKV with FLAC). Others are
+  re-encoded to H.264 at the first video's size.
+- **Recorder sound** replaces the camera's sound with a separate recorder's.
+  The two are matched by their loudness curves: first across the whole
+  recordings, then to the millisecond in two 30-second windows, which also
+  corrects clock drift between the devices. The camera has to have recorded
+  sound of the same take. A weak match is reported so it can be checked by ear.
+
+Join the camera's files first, then add the recorder's sound: one offset is
+found for the whole joined video, so parts recorded with pauses between them
+need their own recorder files.
+
 Run `node packages/cli/src/cli.js --help` for all options.
 
 ## Desktop app
