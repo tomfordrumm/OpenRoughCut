@@ -582,7 +582,9 @@ function App() {
   }, [source?.previewUrl]);
 
   useEffect(() => {
-    const players = playerEls.current;
+    // A copy: when the source changes, the players unmount and their refs turn
+    // to null before this effect's cleanup runs, which still needs them.
+    const players = [...playerEls.current];
     // Audio has no frames to follow, so a short timer polls the clock instead
     // (a timer, unlike an animation frame, keeps running while the window is
     // in the background and someone is just listening).
