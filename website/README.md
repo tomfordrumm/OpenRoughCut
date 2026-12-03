@@ -1,6 +1,6 @@
 # OpenRoughCut website
 
-The light-mode landing page for [OpenRoughCut](https://github.com/tomfordrumm/OpenRoughCut). It is a single responsive route built with Next-compatible React, vinext, and the Sites runtime.
+The responsive landing page for [OpenRoughCut](https://github.com/tomfordrumm/OpenRoughCut), built with Next-compatible React, vinext, and the Sites runtime.
 
 ## Local development
 
@@ -25,4 +25,4 @@ This creates the production build and verifies the server-rendered page, core co
 
 The public site is deployed at [orc.yhub.net](https://orc.yhub.net). Run `npm run deploy:yhub` to build and publish an update using the ignored local `.env` credentials. The site itself does not require a database, object storage, or visitor authentication.
 
-Release downloads are served directly from the [OpenRoughCut v0.1.3 GitHub release](https://github.com/tomfordrumm/OpenRoughCut/releases/tag/v0.1.3).
+Installers are served directly from the [v0.1.4 GitHub release](https://github.com/tomfordrumm/OpenRoughCut/releases/tag/v0.1.4). The Windows x64 installer is unsigned.
