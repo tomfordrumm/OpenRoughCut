@@ -11,6 +11,8 @@ const workDir = path.join(projectDir, "work");
 const bundleDir = path.join(workDir, "yhub-site");
 const archivePath = path.join(workDir, "openroughcut-yhub.zip");
 const apiBase = "https://yhub.net/api/v1";
+/** orc.yhub.net, so a deploy without website/.env updates it instead of creating a new site. */
+const ORC_SITE_ID = "12040";
 
 function parseEnv(source) {
   return Object.fromEntries(
@@ -25,7 +27,7 @@ function parseEnv(source) {
 }
 
 async function saveEnvValue(key, value) {
-  const source = await readFile(envPath, "utf8");
+  const source = await readFile(envPath, "utf8").catch(() => "");
   const lines = source.trimEnd().split(/\r?\n/);
   const index = lines.findIndex((line) => line.startsWith(`${key}=`));
   const entry = `${key}=${value}`;
@@ -85,8 +87,13 @@ async function renderStaticPage() {
 }
 
 async function deploy() {
-  const env = parseEnv(await readFile(envPath, "utf8"));
-  if (!env.YHUB_TOKEN) throw new Error("YHUB_TOKEN is missing from website/.env");
+  // website/.env first, then the environment (YHUB_ACCESS_TOKEN is the system-wide name).
+  const file = parseEnv(await readFile(envPath, "utf8").catch(() => ""));
+  const env = {
+    YHUB_TOKEN: file.YHUB_TOKEN || process.env.YHUB_TOKEN || process.env.YHUB_ACCESS_TOKEN,
+    YHUB_SITE_ID: file.YHUB_SITE_ID || process.env.YHUB_SITE_ID || ORC_SITE_ID,
+  };
+  if (!env.YHUB_TOKEN) throw new Error("No Yhub token: set YHUB_TOKEN in website/.env or YHUB_ACCESS_TOKEN in the environment");
 
   await renderStaticPage();
 
