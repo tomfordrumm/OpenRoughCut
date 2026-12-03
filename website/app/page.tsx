@@ -1,6 +1,6 @@
 const githubUrl = "https://github.com/tomfordrumm/OpenRoughCut";
-const macVersion = "0.1.4";
-const windowsVersion = "0.1.4";
+const macVersion = "0.2.0";
+const windowsVersion = "0.2.0";
 const macRelease = `${githubUrl}/releases/tag/v${macVersion}`;
 const windowsRelease = `${githubUrl}/releases/tag/v${windowsVersion}`;
 

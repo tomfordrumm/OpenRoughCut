@@ -25,4 +25,4 @@ This creates the production build and verifies the server-rendered page, core co
 
 The public site is deployed at [orc.yhub.net](https://orc.yhub.net). Run `npm run deploy:yhub` to build and publish an update using the ignored local `.env` credentials. The site itself does not require a database, object storage, or visitor authentication.
 
-Installers are served directly from the [v0.1.4 GitHub release](https://github.com/tomfordrumm/OpenRoughCut/releases/tag/v0.1.4). The Windows x64 installer is unsigned.
+Installers are served directly from the [v0.2.0 GitHub release](https://github.com/tomfordrumm/OpenRoughCut/releases/tag/v0.2.0). The Windows x64 installer is unsigned.
