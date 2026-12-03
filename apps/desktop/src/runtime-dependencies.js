@@ -100,7 +100,7 @@ export const EDITING_RUNTIME_DOWNLOADS = {
       fileName: "ffmpeg-8.1.2-essentials_build.zip",
       exactBytes: 109_728_040,
       sha256: "db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec",
-      url: "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.1.2-essentials_build.zip",
+      url: "https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip",
       files: [
         { key: "ffmpeg", entrySuffix: "/bin/ffmpeg.exe", fileName: "ffmpeg.exe", exactBytes: 101_897_728, sha256: "1326dde4c84ff1f96fe6b8916c5bed29e163e9b5dccf995f6f3db069d143ec5e" },
         { key: "ffprobe", entrySuffix: "/bin/ffprobe.exe", fileName: "ffprobe.exe", exactBytes: 101_692_928, sha256: "b49ccc7c6547b141ad5a2f6ec69cc04323d7133d7704d70b331b904c63eecb07" },
