@@ -122,6 +122,14 @@ export menu then offers MP3, M4A or WAV and the voice presets.
 and keeps its project file; the original part keeps its exact timing, so edits
 made so far stay in place, and pauses are found again.
 
+### Timeline zoom
+
+The zoom slider is logarithmic, from an hour on one screen to one millisecond
+per pixel, so single breaths and clicks can be selected and cut. ⌘-scroll or a
+trackpad pinch over the timeline zooms around the pointer; the slider zooms
+around the playhead. The waveform is read at 5 ms resolution for recordings up
+to about 33 minutes (10 ms up to an hour).
+
 ### Rearranging clips
 
 In the timeline's **Result** view every kept part is a clip. Drag a clip to

@@ -21,7 +21,8 @@ test("the accumulator keeps the loudest sample per bucket across chunk boundarie
 });
 
 test("resolution keeps long recordings under the peak budget", () => {
-  assert.equal(waveformResolution(60), 100);
+  assert.equal(waveformResolution(60), 200);
+  assert.equal(waveformResolution(3600), 100);
   for (const hours of [1, 3, 10]) assert.ok(hours * 3600 * waveformResolution(hours * 3600) <= MAX_WAVEFORM_PEAKS);
 });
 
@@ -33,7 +34,7 @@ test("computeWaveform streams FFmpeg PCM and reports failures", async () => {
     return child;
   };
   const ok = await computeWaveform("a.mov", { durationSeconds: 1, spawnProcess: fake(0, [pcm(new Array(160).fill(32767))]) });
-  assert.equal(ok.peaksPerSecond, 100);
-  assert.deepEqual([...ok.peaks], [255, 255]);
+  assert.equal(ok.peaksPerSecond, 200);
+  assert.deepEqual([...ok.peaks], [255, 255, 255, 255], "160 samples at 8 kHz are four 5 ms peaks");
   await assert.rejects(computeWaveform("a.mov", { durationSeconds: 1, spawnProcess: fake(1, []) }), /exited with code 1/);
 });

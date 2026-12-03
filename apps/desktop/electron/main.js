@@ -12,7 +12,7 @@ import { reconcileProxyMetadata } from "../src/proxy-metadata.js";
 import { inspectRuntimeDependencies, installMissingDependencies } from "../src/runtime-dependencies.js";
 import { createRecorderStore } from "../src/recording.js";
 import { createRendererErrorFilter, rendererErrorRecord } from "../src/renderer-errors.js";
-import { computeWaveform } from "../src/waveform.js";
+import { computeWaveform, waveformResolution } from "../src/waveform.js";
 import { LAST_TAKE_DUPLICATE_MODE, savedDuplicateMode } from "#core/duplicate-modes.js";
 import { isNaturalOrder, normalizeArrangement } from "#core/arrangement.js";
 import { findAudioOffset } from "#core/audio-sync.js";
@@ -457,7 +457,8 @@ async function sourceWaveform(source, { ffmpegCommand = "ffmpeg" } = {}) {
   const peaksPath = path.join(cacheDirectory, `${signature}.peaks`);
   try {
     const cached = await readFile(peaksPath);
-    if (cached.length > 1) return { peaksPerSecond: cached[0], peaks: new Uint8Array(cached.subarray(1)) };
+    // Peaks cached at a coarser rate than this version draws are read again.
+    if (cached.length > 1 && cached[0] >= waveformResolution(source.media.duration)) return { peaksPerSecond: cached[0], peaks: new Uint8Array(cached.subarray(1)) };
   } catch (error) { if (error.code !== "ENOENT") throw error; }
   if (!waveformJobs.has(signature)) {
     const job = (async () => {
@@ -1023,12 +1024,11 @@ async function createWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("preload-error", (_event, preloadPath, error) => appLogger.error("renderer.preload.failed", error, { preloadPath }));
   // Errors printed to the renderer console, including uncaught ones from
-  // timers and effects. Electron passes an event object; older versions
-  // passed (event, level, message, line, source).
-  window.webContents.on("console-message", (event, legacyLevel, legacyMessage, legacyLine, legacySource) => {
-    const level = event?.level ?? legacyLevel;
-    if (level !== "error" && level !== 3) return;
-    logRendererError({ kind: "console", message: event?.message ?? legacyMessage, line: event?.lineNumber ?? legacyLine, source: event?.sourceUrl ?? legacySource });
+  // timers and effects. Only the event object is read: touching Electron's
+  // old positional arguments prints a deprecation warning.
+  window.webContents.on("console-message", (event) => {
+    if (event.level !== "error") return;
+    logRendererError({ kind: "console", message: event.message, line: event.lineNumber, source: event.sourceUrl });
   });
   window.webContents.on("render-process-gone", (_event, details) => appLogger.error("renderer.process.gone", new Error(details.reason), details));
   window.webContents.on("will-navigate", (event, url) => {

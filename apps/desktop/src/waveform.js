@@ -11,7 +11,9 @@ const FLOOR_DB = -60;
 /** Peaks per second that keep a recording under MAX_WAVEFORM_PEAKS. */
 export function waveformResolution(durationSeconds) {
   const duration = Math.max(1, Number(durationSeconds) || 1);
-  for (const rate of [100, 50, 25, 20, 10, 5, 2, 1]) if (duration * rate <= MAX_WAVEFORM_PEAKS) return rate;
+  // 200 per second (5 ms) shows single breaths and clicks at full zoom; the
+  // rate stays below 256 to fit the one-byte header of the peaks cache.
+  for (const rate of [200, 100, 50, 25, 20, 10, 5, 2, 1]) if (duration * rate <= MAX_WAVEFORM_PEAKS) return rate;
   return 1;
 }
 

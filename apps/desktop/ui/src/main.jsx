@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { removalAtFrame } from "@openroughcut/core/edit-plan.js";
 import { isNaturalOrder, jumpAt, moveClip } from "@openroughcut/core/arrangement.js";
 import { analysisFingerprint, analysisIsCurrent } from "@openroughcut/core/session.js";
@@ -47,6 +47,17 @@ const AUDIO_EXPORT_FORMATS = [
 const VOICE_PRESET_KEYS = ["off", "light", "podcast", "radio"];
 const DEFAULT_AUDIO_PROCESSING = { preset: "podcast", denoise: false };
 const TIMELINE_VIEW_KEY = "openroughcut.timelineView";
+// Timeline zoom in pixels per second, on a logarithmic slider: from a whole
+// hour in one screen to one millisecond per pixel (single breaths and clicks).
+const ZOOM_MIN = 0.05;
+const ZOOM_MAX = 1000;
+const ZOOM_STEPS = 1000;
+const clampZoom = (value) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, value));
+const zoomToSlider = (zoom) => Math.round(Math.log(clampZoom(zoom) / ZOOM_MIN) / Math.log(ZOOM_MAX / ZOOM_MIN) * ZOOM_STEPS);
+const sliderToZoom = (value) => ZOOM_MIN * (ZOOM_MAX / ZOOM_MIN) ** (value / ZOOM_STEPS);
+// Ruler steps in seconds; the ruler uses the first that leaves ~90 px between labels.
+const RULER_STEPS = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+const rulerStepFor = (pixelsPerSecond) => RULER_STEPS.find((step) => step * pixelsPerSecond >= 90) ?? RULER_STEPS.at(-1);
 const WORK_MODE_KEY = "openroughcut.workMode";
 const isAudioMedia = (media) => media?.hasVideo === false;
 
@@ -330,7 +341,19 @@ function dropTarget(clips, draggedIndex, viewTime) {
   return { index, at: index < others.length ? others[index].at : (last ? last.at + last.end - last.start : 0) };
 }
 
-function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions, textCandidates, manualOverrides, selection, onSelect, onCreateRemove, onMoveClip, onSeek, currentTime, zoom }) {
+// The waveform of an edited clip, drawn only where the clip is near the
+// screen: at high zoom a whole clip would be wider than a canvas can be.
+function ClipWaveform({ clip, waveform, viewport }) {
+  const range = useMemo(() => [{ start: clip.start, end: clip.end }], [clip.start, clip.end]);
+  const length = clip.end - clip.start;
+  const from = Math.max(0, viewport.start - clip.at);
+  const to = Math.min(length, viewport.end - clip.at);
+  if (!(to > from)) return null;
+  return <WaveformCanvas waveform={waveform} keeps={range} start={clip.start + from} end={clip.start + to}
+    style={{ left: `${from / length * 100}%`, width: `${(to - from) / length * 100}%`, right: "auto" }} />;
+}
+
+function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions, textCandidates, manualOverrides, selection, onSelect, onCreateRemove, onMoveClip, onSeek, currentTime, zoom, onZoom }) {
   const dragRef = useRef(null);
   const canvasRef = useRef(null);
   const moveRef = useRef(null);
@@ -366,7 +389,52 @@ function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions,
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const rulerStep = zoom >= 16 ? 10 : zoom >= 7 ? 30 : zoom >= 3 ? 60 : 120;
+  const pixelsPerSecond = width / span;
+  const rulerStep = rulerStepFor(pixelsPerSecond);
+  const rulerLabel = (tick) => (rulerStep < 1 ? timecode(tick, media.frameRate) : timecode(tick, media.frameRate).slice(0, 8));
+
+  // Zoom keeps a point still on screen: the pointer for ⌘/Ctrl-scroll and
+  // trackpad pinch, otherwise the playhead when it is visible, else the middle.
+  const zoomAnchorRef = useRef(null);
+  const previousScaleRef = useRef(pixelsPerSecond);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    const previous = previousScaleRef.current;
+    previousScaleRef.current = pixelsPerSecond;
+    if (!element || Math.abs(previous - pixelsPerSecond) < 1e-9) return;
+    let anchor = zoomAnchorRef.current;
+    zoomAnchorRef.current = null;
+    if (!anchor) {
+      const playheadX = toView(currentTime) * previous - element.scrollLeft;
+      const offset = playheadX >= 0 && playheadX <= element.clientWidth ? playheadX : element.clientWidth / 2;
+      anchor = { time: (element.scrollLeft + offset) / previous, offset };
+    }
+    element.scrollLeft = Math.max(0, anchor.time * pixelsPerSecond - anchor.offset);
+  }, [pixelsPerSecond]);
+  // Switching between the source and edited views mounts a new timeline: open
+  // it on the playhead, so a zoomed-in view keeps its place. Sizes come from
+  // the laid-out DOM, which is ready before the first paint.
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const scale = element.scrollWidth / span;
+    element.scrollLeft = Math.max(0, toView(currentTime) * scale - element.clientWidth / 2);
+  }, []);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !onZoom) return undefined;
+    const onWheel = (event) => {
+      if (!event.ctrlKey && !event.metaKey) return; // plain scroll still scrolls
+      event.preventDefault();
+      const rect = element.getBoundingClientRect();
+      const offset = event.clientX - rect.left;
+      const scale = element.scrollWidth / span;
+      zoomAnchorRef.current = { time: (element.scrollLeft + offset) / scale, offset };
+      onZoom((current) => clampZoom(current * Math.exp(-event.deltaY * 0.01)));
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [onZoom, span]);
   const updateViewport = useCallback(() => {
     const element = scrollRef.current;
     if (!element) return;
@@ -391,7 +459,7 @@ function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions,
     });
   };
   const ticks = [];
-  for (let second = Math.floor(viewport.start / rulerStep) * rulerStep; second <= viewport.end; second += rulerStep) ticks.push(second);
+  for (let index = Math.floor(viewport.start / rulerStep); index * rulerStep <= viewport.end; index++) ticks.push(Number((index * rulerStep).toFixed(3)));
   const visible = (items) => items.filter((item) => item.end >= viewport.start && item.start <= viewport.end);
   const pointerTime = (event) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -467,14 +535,14 @@ function Timeline({ audio = false, media, waveform, keeps, collapsed, decisions,
   return <div className="timeline-scroll" ref={scrollRef} onScroll={scheduleViewportUpdate}>
     <div ref={canvasRef} className={`timeline-canvas ${collapsed ? "collapsed" : ""} ${moving ? "moving" : ""}`} style={{ width }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
       <div className="drag-ghost" />
-      <div className="ruler">{ticks.map((tick) => <div className="tick" key={tick} style={{ left: `${tick / span * 100}%` }}><span>{timecode(tick, media.frameRate).slice(0, 8)}</span></div>)}</div>
+      <div className="ruler">{ticks.map((tick) => <div className="tick" key={tick} style={{ left: `${tick / span * 100}%` }}><span>{rulerLabel(tick)}</span></div>)}</div>
       {collapsed ? <div className="track track-video track-edited"><span className="track-label">{t("trackEdited")}</span>
         {visibleClips.map((clip) => <div key={`edited-${clip.start}`} role="button" tabIndex={-1} aria-label={t("clipLabel", { from: clockTime(clip.start), to: clockTime(clip.end) })}
           className={`edited-clip ${clip.at > 0 ? "has-join" : ""} ${clip.moved ? "moved" : ""} ${moving?.index === clip.index ? "dragging" : ""}`}
           style={{ left: `${clip.at / span * 100}%`, width: `${(clip.end - clip.start) / span * 100}%`, ...(moving?.index === clip.index ? { transform: `translateX(${moving.dx}px)` } : {}) }}
           title={`${clockTime(clip.start)}–${clockTime(clip.end)}${clip.moved ? ` · ${t("clipMoved")}` : clip.at > 0 ? ` · ${t("joinRemoved", { seconds: clip.gapBefore.toFixed(1) })}` : ""}`}
           onPointerDown={onClipPointerDown(clip)} onPointerMove={onClipPointerMove} onPointerUp={onClipPointerUp} onPointerCancel={onClipPointerUp}>
-          <WaveformCanvas waveform={waveform} keeps={[clip]} start={clip.start} end={clip.end} />
+          <ClipWaveform clip={clip} waveform={waveform} viewport={viewport} />
         </div>)}
         {moving && <i className="drop-marker" style={{ left: `${moving.markerAt / span * 100}%` }} aria-hidden="true"/>}
       </div> : <>
@@ -1205,8 +1273,8 @@ function App() {
         {inspector}
 
         <section className="timeline-panel panel"><div className="timeline-toolbar"><div><strong>{t("timeline")}</strong><Segmented label={t("timelineView")} value={timelineView} onChange={chooseTimelineView} options={[{ value: "source", label: t("viewSource") }, { value: "edited", label: t("viewEdited") }]}/></div>
-          {analysisSignature ? <div className="toolbar-result"><span>{t("finalLength")}</span><strong>{clockTime(media.duration - removed)}</strong><small>{t("ofOriginal", { total: clockTime(media.duration), percent: Math.round(removed / media.duration * 100) })}</small></div> : <div/>}<div className="edit-tools">{arranged && <ToolButton className="reset-order" onClick={() => replaceArrangement(null)} title={t("resetOrderHint")}>{t("resetOrder")}</ToolButton>}<ToolButton onClick={undo} disabled={!past.length} title={t("undo")}>↶</ToolButton><ToolButton onClick={redo} disabled={!future.length} title={t("redo")}>↷</ToolButton><label className="zoom-control">− <input aria-label={t("zoom")} type="range" min="0.5" max="20" step="0.5" value={zoom} onChange={(e) => setZoom(Number(e.target.value))}/> +</label></div></div>
-          <Timeline key={timelineView} audio={audioProject} collapsed={timelineView === "edited"} media={media} waveform={currentWaveform} keeps={keepSeconds} decisions={silenceDecisions} textCandidates={textDecisions} manualOverrides={manualOverrides} selection={selection} onSelect={selectDecision} onCreateRemove={(start, end) => createOverride("remove", start, end)} onMoveClip={moveEditedClip} onSeek={seek} currentTime={currentTime} zoom={zoom}/>
+          {analysisSignature ? <div className="toolbar-result"><span>{t("finalLength")}</span><strong>{clockTime(media.duration - removed)}</strong><small>{t("ofOriginal", { total: clockTime(media.duration), percent: Math.round(removed / media.duration * 100) })}</small></div> : <div/>}<div className="edit-tools">{arranged && <ToolButton className="reset-order" onClick={() => replaceArrangement(null)} title={t("resetOrderHint")}>{t("resetOrder")}</ToolButton>}<ToolButton onClick={undo} disabled={!past.length} title={t("undo")}>↶</ToolButton><ToolButton onClick={redo} disabled={!future.length} title={t("redo")}>↷</ToolButton><label className="zoom-control" title={t("zoomHint")}>− <input aria-label={t("zoom")} type="range" min="0" max={ZOOM_STEPS} step="1" value={zoomToSlider(zoom)} onChange={(e) => setZoom(sliderToZoom(Number(e.target.value)))}/> +</label></div></div>
+          <Timeline key={timelineView} audio={audioProject} collapsed={timelineView === "edited"} media={media} waveform={currentWaveform} keeps={keepSeconds} decisions={silenceDecisions} textCandidates={textDecisions} manualOverrides={manualOverrides} selection={selection} onSelect={selectDecision} onCreateRemove={(start, end) => createOverride("remove", start, end)} onMoveClip={moveEditedClip} onSeek={seek} currentTime={currentTime} zoom={zoom} onZoom={setZoom}/>
           <div className="selection-bar">{selectedManual ? <><span>{t("manualEdit")}</span><output>{timecode(selectedManual.start, media.frameRate)} — {timecode(selectedManual.end, media.frameRate)}</output><button className={selectedManual.action === "remove" ? "active remove" : ""} onClick={() => setSelectedAction("remove")}>{t("remove")} <kbd>R</kbd></button><button className={selectedManual.action === "keep" ? "active keep" : ""} onClick={() => setSelectedAction("keep")}>{t("keep")} <kbd>K</kbd></button><button onClick={clearSelectedOverride}>{t("clear")} <kbd>⌫</kbd></button></> : selection ? <><span>{candidateLabel(selection.reason)}</span><output>{timecode(selection.start, media.frameRate)} — {timecode(selection.end, media.frameRate)}</output>{selection.applied ? <><button className="keep" onClick={() => createOverride("keep", selection.start, selection.end, selection.key)}>{t("keepRegion")}</button><button onClick={useAutomaticDecision}>{t("useSuggestion")}</button></> : <button className="remove" disabled={selection.canApply === false} title={selection.canApply === false ? t("noTiming") : undefined} onClick={() => createOverride("remove", selection.start, selection.end, selection.key)}>{selection.reason === "non-verbal" ? t("removeSound") : selection.requiresFactConfirmation ? t("confirmFact") : selection.requiresQualityConfirmation ? t("confirmTake") : t("removeTake")}</button>}</> : <span className="selection-hint">{timelineView === "edited" ? t("editedHint") : t("selectionHint")}</span>}</div>
         </section>
       </div>}
